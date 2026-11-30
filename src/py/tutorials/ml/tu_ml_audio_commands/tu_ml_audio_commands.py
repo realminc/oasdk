@@ -90,26 +90,32 @@ def argmax(row):
 	return max(range(len(row)), key=row.__getitem__)
 
 
-def evaluate(runtime, model, features, labels, batch, confusion=False):
-	correct, loss_sum = 0, 0.0
-	table = [[0] * len(COMMANDS) for _ in COMMANDS]
-	for begin in range(0, len(labels), batch):
-		end = min(begin + batch, len(labels))
-		inputs = oa.Matrix.new_from_f32([end - begin, 1, SIDE, SIDE],
-			features[begin * SIDE**2:end * SIDE**2], runtime)
-		targets = oa.Matrix.new_from_u32([end - begin], labels[begin:end], runtime)
+def evaluate(model, batches, labels, confusion=False):
+	predictions = []
+
+	def forward(inputs):
 		logits = model.forward(inputs)
-		hits = logits.categorical_accuracy_count(targets).read_u32()[0]
-		correct += hits
-		loss_sum += oa.ml.loss.cross_entropy(logits, targets).read_f32()[0] * (end - begin)
-		if confusion:
-			values = logits.read_f32()
-			width = len(COMMANDS)
-			for row, label in enumerate(labels[begin:end]):
-				table[label][argmax(values[row * width:(row + 1) * width])] += 1
+		values = logits.read_f32()
+		width = len(COMMANDS)
+		assert len(values) % width == 0
+		predictions.extend(
+			argmax(values[row * width:(row + 1) * width])
+			for row in range(len(values) // width)
+		)
+		return logits
+
+	report = oa.ml.Training.evaluate(
+		forward, batches, oa.ml.loss.cross_entropy, categorical_accuracy=True,
+	)
+	assert report.samples == len(labels) and len(predictions) == len(labels)
+	correct = sum(prediction == label for prediction, label in zip(predictions, labels))
+	assert report.correct == correct, "host predictions disagree with the device accuracy count"
+	table = [[0] * len(COMMANDS) for _ in COMMANDS]
 	if confusion:
+		for label, prediction in zip(labels, predictions):
+			table[label][prediction] += 1
 		assert sum(table[i][i] for i in range(len(COMMANDS))) == correct
-	return correct / len(labels), loss_sum / len(labels), table
+	return correct / len(labels), report.loss, table
 
 
 def predict(model, waveform, runtime, mean, inv_std):
@@ -213,11 +219,11 @@ def main():
 	steps = args.steps or args.epochs * windows
 	clip_feature_len = SIDE**2
 	loss_metric = oa.ml.LossMetric()
-	progress = oa.ml.ProgressBar()
-	summary_callback = oa.ml.TrainingSummary()
-	training = oa.ml.ItTraining(
+	progress = oa.ml.ProgressBarCallback()
+	summary_callback = oa.ml.SummaryCallback()
+	training = oa.ml.Training(
 		optimizer,
-		oa.ml.ItTrainingConfig(
+		oa.ml.TrainingConfig(
 			total_steps=steps,
 			steps_per_epoch=windows,
 			batch_size=batch,
@@ -225,17 +231,69 @@ def main():
 			timer_name="commands_training_step",
 			enable_gpu_timing=True,
 		), runtime=runtime)
+	def split_loader(features, split_labels):
+		inputs = oa.Matrix.new_from_f32(
+			[len(split_labels), 1, SIDE, SIDE], features, runtime,
+		)
+		return oa.data.DataLoader.classification(
+			inputs, split_labels, batch_size=batch, shuffle=False, seed=SEED, runtime=runtime,
+		)
+
+	val_batches = split_loader(val_features, val_labels)
+	test_batches = split_loader(test_features, test_labels)
+	val_accuracy = [math.nan]
+
+	def validate(_snap):
+		model.eval()
+		try:
+			accuracy, loss, _ = evaluate(model, val_batches, val_labels)
+		finally:
+			model.train()
+		val_accuracy[0] = accuracy
+		return oa.ml.ValidationResult(
+			loss=loss,
+			batches=math.ceil(len(val_labels) / batch),
+			samples=len(val_labels),
+			correct=round(accuracy * len(val_labels)),
+		)
+
+	validation = oa.ml.ValidationCallback(validate, metric_name="val_loss", step_interval=windows)
+	# Early stopping reads the value the validation callback commits to the
+	# shared history bus — no shared-metric handle wiring at all.
+	early_stop = oa.ml.EarlyStoppingCallback.with_committed(
+		2, 0.0, oa.ml.EarlyStopMode.Min, "validation", "val_loss",
+	)
+
+	# Epoch accuracy accumulates on the device inside the captured step: the
+	# metric owns persistent run state replaying with the program, so no
+	# per-step accuracy readback exists. The only observation is one readback
+	# per epoch boundary inside the metric's own commit, and epoch isolation
+	# is exact cumulative differencing — no reset operation and no extra
+	# session work is needed.
+	train_accuracy = oa.ml.AccuracyMetric("accuracy", runtime=runtime)
+	accuracy_observer = train_accuracy.observer()
+
+	class ValidationAccuracyCommit:
+		"""Commits the validation accuracy the validate closure publishes.
+
+		Registered after the validation callback, so the cell already carries
+		this boundary's value — commit order is registration order.
+		"""
+
+		def on_epoch_end(self, snapshot, ctx):
+			if math.isfinite(val_accuracy[0]):
+				ctx.commit_metric("validation", "accuracy", val_accuracy[0])
+
+	validation_accuracy_commit = ValidationAccuracyCommit()
 	training.add_metric(loss_metric)
+	training.add_metric(train_accuracy)
 	training.add_callback(progress)
 	training.add_callback(summary_callback)
+	training.add_callback(validation)
+	training.add_callback(validation_accuracy_commit)
+	training.add_callback(early_stop)
 
 	history = []
-	best_loss, stale_epochs = math.inf, 0
-	# The per-step accuracy count is recorded as an extra program output and
-	# read back after each step — the same readback the loss metric uses.
-	step_correct = []
-	epoch_correct = 0
-	epoch_clips = 0
 	for step in range(steps):
 		if step % windows == 0:
 			row_order = oa.data.shuffle(list(range(len(train_idx))), SEED + step // windows)
@@ -260,46 +318,40 @@ def main():
 				logits = model.forward(input_matrix)
 				loss = oa.ml.loss.cross_entropy(logits, target)
 				tape.backward(loss)
-			step_correct.clear()
-			step_correct.append(oa.matrix.categorical_accuracy_count(logits, target))
+			accuracy_observer.observe(logits, target)
 			return loss
 
 		if not training.step(prepare, record):
-			raise RuntimeError("The training iterator stopped before the scheduled update")
-		epoch_correct += step_correct[0].read_u32()[0]
-		epoch_clips += batch
+			print("Early stopping: validation loss did not improve for two epochs")
+			break
 		snap = training.snapshot()
 		if snap.is_epoch_boundary:
-			model.eval()
-			val_accuracy, val_loss, _ = evaluate(
-				runtime,
-				model,
-				val_features,
-				val_labels,
-				batch,
-			)
-			model.train()
+			# Every printed and recorded value comes from the committed history
+			# bus — the display never re-derives a number a callback committed.
+			committed = training.committed_metrics()
+
+			def latest(split, name):
+				for entry in reversed(committed):
+					if entry.split == split and entry.name == name:
+						return entry.value
+				return math.nan
+
+			epoch_accuracy = latest("train", "accuracy")
+			epoch_loss = latest("train", "loss")
+			val_loss = latest("validation", "val_loss")
+			val_acc = latest("validation", "accuracy")
 			elapsed = snap.epoch_elapsed_secs
 			print(
 				f"  {snap.step_in_epoch}/{snap.steps_in_epoch} — {elapsed:.1f}s "
 				f"{elapsed * 1e3 / max(1, snap.steps_in_epoch):.0f} ms/step · "
-				f"accuracy: {epoch_correct / max(1, epoch_clips):.4f} · "
-				f"loss: {snap.epoch_mean_loss:.4f} · "
-				f"val_accuracy: {val_accuracy:.4f} · val_loss: {val_loss:.4f}"
+				f"accuracy: {epoch_accuracy:.4f} · "
+				f"loss: {epoch_loss:.4f} · "
+				f"val_accuracy: {val_acc:.4f} · val_loss: {val_loss:.4f}"
 			)
 			history.append({
-				"loss": snap.epoch_mean_loss, "accuracy": epoch_correct / epoch_clips,
-				"val_loss": val_loss, "val_accuracy": val_accuracy,
+				"loss": epoch_loss, "accuracy": epoch_accuracy,
+				"val_loss": val_loss, "val_accuracy": val_acc,
 			})
-			if val_loss < best_loss:
-				best_loss, stale_epochs = val_loss, 0
-			else:
-				stale_epochs += 1
-				if stale_epochs >= 2:
-					print("Early stopping after two epochs without validation loss improvement")
-					break
-			epoch_correct = 0
-			epoch_clips = 0
 
 	diagnostics = training.program_diagnostics()
 	fallbacks = training.program_capture_fallback_count()
@@ -309,7 +361,7 @@ def main():
 	assert optimizer.step_count == result.step_count
 	print(f"Compiled step: {diagnostics.node_count} nodes · {diagnostics.command_cache_hit_count:,} cache hits")
 	model.eval()
-	accuracy, loss, confusion = evaluate(runtime, model, test_features, test_labels, batch, confusion=True)
+	accuracy, loss, confusion = evaluate(model, test_batches, test_labels, confusion=True)
 	scores = predict(model, waveform, runtime, mean, inv_std)
 	assert abs(sum(scores) - 1.0) < 2e-5
 	print(f"Test accuracy: {accuracy:.2%} · test loss: {loss:.6f}")

@@ -17,7 +17,7 @@ walkthrough.
 | Optimizer | AdamW(lr=0.003) — lower rate for the Mamba-3/Empyrealm family |
 
 The loop is a `prepare`/`record` pair per step — `GradientTape` → `cross_entropy` → `backward` → AdamW —
-driven by `oa.ml.ItTraining`, so the whole run is one captured GPU program replayed
+driven by `oa.ml.Training`, so the whole run is one captured GPU program replayed
 299 times (34 nodes for this model).
 
 ## Measured — Surface Laptop 5 (ADL GT2)

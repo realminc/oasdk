@@ -1,7 +1,9 @@
 # OA_DOC_BEGIN: core-matrix-add
 import oa
-one = oa.matrix.ones([2, 3])
-two = oa.matrix.full([2, 3], 2.0)
+
+runtime = oa.Runtime.current()
+one = oa.matrix.ones([2, 3], runtime)
+two = oa.matrix.full([2, 3], 2.0, runtime)
 result = oa.matrix.add(one, two)
 
 values = result.read_f32()

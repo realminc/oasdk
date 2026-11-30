@@ -1,4 +1,4 @@
-use oa::ml::{ItTraining, ItTrainingConfig, LossMetric, Module, ProgressBar, TrainingSummary};
+use oa::ml::{LossMetric, Module, ProgressBarCallback, SummaryCallback, Training, TrainingConfig};
 use oa::plot::{Figure, FigureConfig, LineStyle, Theme};
 use oa::{Cli, Color, LogMetrics};
 use oasdk::ml::nlp;
@@ -77,19 +77,19 @@ fn main() -> oa::Result<()> {
 	);
 
 	let mut loss_metric = LossMetric::default();
-	let mut progress = ProgressBar::default();
-	let mut summary_callback = TrainingSummary::default();
-	let mut training = ItTraining::new(
+	let mut progress = ProgressBarCallback::default();
+	let mut summary_callback = SummaryCallback::new();
+	let mut training = Training::new(
 		&runtime,
 		&mut optimizer,
-		ItTrainingConfig {
+		TrainingConfig {
 			total_steps: steps as u64,
 			batch_size: batch as u64,
 			sequence_length: nlp::CONTEXT_LENGTH as u64,
 			sequence_unit: "token".into(),
 			timer_name: "char_moe_transformer_training_step".into(),
 			enable_gpu_timing: true,
-			..ItTrainingConfig::default()
+			..TrainingConfig::default()
 		},
 	)?;
 	training.add_metric(&mut loss_metric);

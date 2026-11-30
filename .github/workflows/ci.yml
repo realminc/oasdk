@@ -22,6 +22,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Verify sanitized source
         run: |
@@ -98,10 +99,8 @@ jobs:
             --transform='s,^,oasdk-'"${version}"'/,' \
             --owner=0 --group=0 --numeric-owner \
             bin/release
-          tar -czf "stage/oasdk-${version}-source.tar.gz" \
-            --transform='s,^,oasdk-'"${version}"'/,' \
-            --owner=0 --group=0 --numeric-owner \
-            --exclude=./target --exclude=./dist --exclude=./stage --exclude=./bin .
+          git archive --format=tar.gz --prefix="oasdk-${version}/" \
+            -o "stage/oasdk-${version}-source.tar.gz" HEAD
           (cd stage && sha256sum *.tar.gz > "oasdk-${version}-sha256.txt")
 
       - name: Upload release archives

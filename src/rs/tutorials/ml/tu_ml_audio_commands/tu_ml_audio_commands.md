@@ -89,7 +89,7 @@ with a learning rate of 0.001 and epsilon of `1e-7`.
 
 ## 4. Train with compiled replay
 
-`ItTraining` owns the optimizer updates, loss metric, progress bar, and
+`Training` owns the optimizer updates, loss metric, progress bar, and
 summary. The prepare callback uploads fresh data and integer labels. The
 record callback builds the forward and backward pass. OA warms up eagerly,
 captures a fixed-shape update, and replays the compiled step with new data.

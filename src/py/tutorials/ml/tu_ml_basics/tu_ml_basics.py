@@ -1,78 +1,48 @@
 #!/usr/bin/env python3
-"""Fit a one-layer regression model with OA autograd and the ItTraining iterator.
+"""Fit and evaluate a linear regression model with the managed training API."""
 
-Mirrors sdk/cpp/tutorials/ml/tuMnistClassifierAg.cpp, the basic ML training loop.
-"""
-
-import sys
+import argparse
 
 import oa
 
 SAMPLES = 5
-EPOCHS = 5
-STEPS_PER_EPOCH = 16
-STEPS = EPOCHS * STEPS_PER_EPOCH
+EPOCHS = 50
+BATCH_SIZE = 2
 
 
 def main():
-	# Rust callbacks and Python prints share the same terminal.
-	sys.stdout.reconfigure(line_buffering=True)
-	x = oa.Matrix.new_from_f32([SAMPLES, 1], [-2.0, -1.0, 0.0, 1.0, 2.0], None)
-	target = oa.Matrix.new_from_f32([SAMPLES, 1], [-3.0, -1.0, 1.0, 3.0, 5.0], None)
+	parser = argparse.ArgumentParser(description=__doc__)
+	parser.add_argument("--device", type=int)
+	args = parser.parse_args()
+	runtime = oa.Runtime(device=args.device) if args.device is not None else oa.Runtime.current()
 
-	model = oa.ml.nn.Linear(1, 1, seed=0)
-	parameters = model.parameters()
-	if len(parameters) != 2:
-		raise ValueError(f"Expected one weight and one bias, got {len(parameters)}")
-	optimizer = oa.ml.AdamW(parameters, learning_rate=0.05, weight_decay=0.0)
+	x = oa.Matrix.new_from_f32([SAMPLES, 1], [-2.0, -1.0, 0.0, 1.0, 2.0], runtime)
+	y = oa.Matrix.new_from_f32([SAMPLES, 1], [-3.0, -1.0, 1.0, 3.0, 5.0], runtime)
+	batches = [
+		(x.slice(0, start, end), y.slice(0, start, end))
+		for start in range(0, SAMPLES, BATCH_SIZE)
+		for end in [min(start + BATCH_SIZE, SAMPLES)]
+	]
 
-	initial_loss = oa.ml.metric.scalar_loss(oa.ml.loss.mse(model.forward(x), target))
+	model = oa.ml.nn.Linear(1, 1, seed=0, runtime=runtime)
+	optimizer = oa.ml.AdamW(model.all_parameters(), learning_rate=0.05, epsilon=1e-7, weight_decay=0.0)
+	initial = oa.ml.Training.evaluate(model.forward, batches, oa.ml.loss.mse)
 
-	training = oa.ml.ItTraining(
-		optimizer,
-		oa.ml.ItTrainingConfig(
-			total_steps=STEPS,
-			steps_per_epoch=STEPS_PER_EPOCH,
-			batch_size=SAMPLES,
-		),
-	)
-	training.add_callback(oa.ml.ProgressBar())
-	training.add_callback(oa.ml.TrainingSummary())
+	training = oa.ml.Training(optimizer, runtime=runtime)
+	training.add_callback(oa.ml.SummaryCallback())
+	history = training.fit(model, batches, oa.ml.loss.mse, epochs=EPOCHS)
+	evaluation = oa.ml.Training.evaluate(model.forward, batches, oa.ml.loss.mse)
 
-	rows = list(range(SAMPLES))
+	assert len(history.epochs) == EPOCHS
+	assert history.snapshot.step_count == len(batches) * EPOCHS
+	assert history.snapshot.total_samples == SAMPLES * EPOCHS
+	assert evaluation.samples == SAMPLES
+	assert evaluation.loss < initial.loss * 0.01
+	predictions = model.forward(x).read_f32()
+	assert max(abs(a - b) for a, b in zip(predictions, [-3, -1, 1, 3, 5])) < 0.1
 
-	def record(indices):
-		batch = x.gather(indices)
-		targets = target.gather(indices)
-		with oa.ml.GradientTape() as tape:
-			prediction = model.forward(batch)
-			loss = oa.ml.loss.mse(prediction, targets)
-			tape.backward(loss)
-		return loss
-
-	for epoch in range(1, EPOCHS + 1):
-		for _ in range(STEPS_PER_EPOCH):
-			if not training.step(lambda: oa.Matrix.new_from_u32([SAMPLES], rows, None), record):
-				raise ValueError("Training stopped before the schedule finished")
-		print(f"  epoch {epoch}: mean loss {training.snapshot().epoch_mean_loss:.5f}", flush=True)
-
-	diagnostics = training.program_diagnostics()
-	fallbacks = training.program_capture_fallback_count()
-	result = training.finish()
-	if diagnostics is None or diagnostics.command_cache_hit_count == 0 or fallbacks:
-		raise ValueError(f"Expected cached training replay, observed {fallbacks} capture fallbacks")
-	if result.step_count != STEPS or optimizer.step_count != STEPS:
-		raise ValueError("AdamW update count disagrees with the training schedule")
-	print(f"Compiled step: {diagnostics.node_count} nodes · {diagnostics.command_cache_hit_count:,} cache hits")
-
-	final_loss = oa.ml.metric.scalar_loss(oa.ml.loss.mse(model.forward(x), target))
-	values = model.forward(x).read_f32()
-
-	assert final_loss < initial_loss * 0.01
-	assert max(abs(a - b) for a, b in zip(values, [-3, -1, 1, 3, 5])) < 0.1
-
-	print(f"loss: {initial_loss:.6f} -> {final_loss:.6f}")
-	print(values)
+	print(f"loss: {initial.loss:.6f} -> {evaluation.loss:.6f}")
+	print(predictions)
 
 
 if __name__ == "__main__":

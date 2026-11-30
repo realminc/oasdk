@@ -18,6 +18,7 @@ CLASSES = (
 	"Sandal", "Shirt", "Sneaker", "Bag", "Ankle boot",
 )
 BATCH_SIZE = 32
+TRAIN_COUNT = 55_000
 SEED = 42
 BLUE = (0.35, 0.62, 1.0, 1.0)
 RED = (1.0, 0.40, 0.43, 1.0)
@@ -82,7 +83,7 @@ def prediction_grid(images, labels, probabilities, indices, columns, title):
 
 
 def load_split(runtime, split, count):
-	data = FashionMnist.load(runtime, split=split, normalize=False, progress=False)
+	data = FashionMnist.load(runtime, split=split, normalize=True, progress=False)
 	raw_labels = data.labels.read_f32()
 	if list(data.images.shape) != [count, 1, SIDE, SIDE] or list(data.labels.shape) != [count]:
 		raise ValueError(f"Unexpected {split} shapes: {data.images.shape}, {data.labels.shape}")
@@ -92,7 +93,7 @@ def load_split(runtime, split, count):
 	if any(labels.count(index) != count // len(CLASSES) for index in range(len(CLASSES))):
 		raise ValueError(f"Unexpected {split} class frequencies")
 	print(f"{split}: {data.images.shape}, {len(labels)} labels, {labels[:10]}", flush=True)
-	return data.images.reshape([count, PIXELS]), data.labels.reshape([count, 1]), labels
+	return data.images.reshape([count, PIXELS]), labels
 
 
 class Classifier:
@@ -102,7 +103,7 @@ class Classifier:
 		self.relu = oa.ml.nn.Relu()
 		self.output = oa.ml.nn.Linear(128, len(CLASSES), seed=SEED + 1, runtime=runtime)
 
-	def parameters(self):
+	def all_parameters(self):
 		return self.hidden.parameters() + self.output.parameters()
 
 	def forward(self, images):
@@ -110,92 +111,43 @@ class Classifier:
 		return self.output.forward(self.relu.forward(self.hidden.forward(features)))
 
 
-def fit(runtime, model, train_images, train_labels, optimizer, epochs):
-	count = train_images.shape[0]
-	steps_per_epoch = count // BATCH_SIZE
-	training = oa.ml.ItTraining(
-		optimizer,
-		oa.ml.ItTrainingConfig(
-			total_steps=epochs * steps_per_epoch,
-			steps_per_epoch=steps_per_epoch,
-			batch_size=BATCH_SIZE,
-		),
-		runtime=runtime,
+def loader(runtime, images, labels, *, start=None, shuffle=False):
+	return oa.data.DataLoader.classification(
+		images, labels, batch_size=BATCH_SIZE,
+		shuffle=shuffle, seed=SEED, start=start, runtime=runtime,
 	)
-	training.add_callback(oa.ml.ProgressBar())
-	training.add_callback(oa.ml.TrainingSummary())
-
-	hits = None
-
-	def record(indices):
-		nonlocal hits
-		images = train_images.gather(indices).div_scalar(255.0).reshape([BATCH_SIZE, SIDE, SIDE])
-		labels = train_labels.gather(indices).reshape([BATCH_SIZE]).cast_f32_i32()
-		with oa.ml.GradientTape() as tape:
-			logits = model.forward(images)
-			loss = oa.ml.loss.cross_entropy(logits, labels)
-			tape.backward(loss)
-		# Retain the captured counter so each replay updates this same handle.
-		hits = logits.categorical_accuracy_count(labels)
-		return loss
-
-	history = []
-	for epoch in range(1, epochs + 1):
-		order = oa.data.shuffle(list(range(count)), SEED + epoch - 1)
-		correct = 0
-		for start in range(0, count, BATCH_SIZE):
-			rows = order[start:start + BATCH_SIZE]
-			if not training.step(lambda: oa.Matrix.new_from_u32([BATCH_SIZE], rows, runtime), record):
-				raise ValueError("Training stopped before the epoch finished")
-			correct += hits.read_u32()[0]
-		state = training.snapshot()
-		metrics = {"epoch": epoch, "loss": state.epoch_mean_loss, "accuracy": correct / count}
-		if not math.isfinite(metrics["loss"]):
-			raise ValueError(f"Nonfinite training loss at epoch {epoch}")
-		history.append(metrics)
-		print(f"  mean loss: {metrics['loss']:.5f} · accuracy: {metrics['accuracy']:.2%}", flush=True)
-
-	diagnostics = training.program_diagnostics()
-	fallbacks = training.program_capture_fallback_count()
-	result = training.finish()
-	if diagnostics is None or diagnostics.command_cache_hit_count == 0 or fallbacks:
-		raise ValueError(f"Expected cached training replay, observed {fallbacks} capture fallbacks")
-	if result.step_count != epochs * steps_per_epoch or optimizer.step_count != result.step_count:
-		raise ValueError("AdamW update count disagrees with the training schedule")
-	print(f"Compiled step: {diagnostics.node_count} nodes · {diagnostics.command_cache_hit_count:,} cache hits")
-	return history
 
 
-def evaluate(runtime, model, images, labels):
-	count = len(labels)
+def evaluate(model, batches, labels):
 	probabilities = []
-	loss_sum, correct = 0.0, 0
-	for start in range(0, count, BATCH_SIZE):
-		end = min(start + BATCH_SIZE, count)
-		targets = oa.Matrix.new_from_u32([end - start], labels[start:end], runtime)
-		logits = model.forward(images.slice(0, start, end).div_scalar(255.0).reshape([end - start, SIDE, SIDE]))
-		loss = oa.ml.loss.cross_entropy(logits, targets)
-		hits = logits.categorical_accuracy_count(targets)
+
+	def predict(images):
+		logits = model.forward(images)
 		scores = logits.softmax(-1).read_f32()
-		probabilities.extend(scores[offset:offset + len(CLASSES)] for offset in range(0, len(scores), len(CLASSES)))
-		loss_sum += (end - start) * oa.ml.metric.scalar_loss(loss)
-		correct += hits.read_u32()[0]
-	if len(probabilities) != count or any(
+		probabilities.extend(
+			scores[offset:offset + len(CLASSES)]
+			for offset in range(0, len(scores), len(CLASSES))
+		)
+		return logits
+
+	result = oa.ml.Training.evaluate(predict, batches, oa.ml.loss.cross_entropy, categorical_accuracy=True)
+	if len(probabilities) != len(labels) or any(
 		len(row) != len(CLASSES) or not all(0.0 <= value <= 1.0 for value in row)
 		or abs(sum(row) - 1.0) > 2e-5
 		for row in probabilities
 	):
 		raise ValueError("Softmax did not return one normalized distribution per test image")
-	host_correct = sum(argmax(row) == label for row, label in zip(probabilities, labels))
-	host_loss = -sum(math.log(row[label]) for row, label in zip(probabilities, labels)) / count
-	if host_correct != correct or abs(host_loss - loss_sum / count) > 2e-5:
+	host_correct = sum(argmax(row) == label for row, label in zip(probabilities, labels, strict=True))
+	host_loss = -sum(math.log(row[label]) for row, label in zip(probabilities, labels, strict=True)) / len(labels)
+	if result.samples != len(labels) or host_correct != result.correct or abs(host_loss - result.loss) > 2e-5:
 		raise ValueError("Device metrics disagree with host metrics from the probability rows")
-	return loss_sum / count, correct / count, probabilities
+	return result.loss, result.accuracy, probabilities
 
 
 def main():
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("--epochs", type=int, default=10, help="training epochs (default: 10)")
+	parser.add_argument("--device", type=int)
 	parser.add_argument("--output", type=Path, default=Path("var/tutorials/fashion_mnist/python"))
 	args = parser.parse_args()
 	if args.epochs < 1:
@@ -204,25 +156,25 @@ def main():
 
 	# Rust callbacks and Python prints share the same terminal.
 	sys.stdout.reconfigure(line_buffering=True)
-	runtime = oa.Runtime()
+	runtime = oa.Runtime(device=args.device)
 
 	def save(plot, name):
 		plot.save_to(str(args.output / f"{name}.png"), runtime=runtime)
 
-	# 1. Inspect both official OADS splits before scaling.
-	train, train_labels, train_classes = load_split(runtime, "train", 60_000)
-	test, _, test_classes = load_split(runtime, "test", 10_000)
+	# 1. Load both official OADS splits as normalized floats.
+	train, train_classes = load_split(runtime, "train", 60_000)
+	test, test_classes = load_split(runtime, "test", 10_000)
 	if train_classes[:3] != [9, 0, 0] or test_classes[:2] != [9, 2]:
 		raise ValueError("Unexpected sample order in the official splits")
-	first = train.slice(0, 0, 1).read_f32()
+	first = [round(value * 255.0) for value in train.slice(0, 0, 1).read_f32()]
 	if min(first) != 0 or max(first) != 255:
 		raise ValueError("Expected the first raw image to span 0 to 255")
 	raw_plot = figure("First training image · raw pixel values", 1, 1, 407, 400)
 	image_plot(raw_plot.ax(0, 0), first, raw=True)
 	save(raw_plot, "01_raw_image")
 
-	# 2. Use the same OA scaling for each batch, then preview the first 25 training images.
-	preview = train.slice(0, 0, 25).div_scalar(255.0).read_f32()
+	# 2. Reconstruct the raw pixel preview and compare it with its normalized values.
+	preview = train.slice(0, 0, 25).read_f32()
 	if any(abs(raw / 255.0 - scaled) > 1e-7 for raw, scaled in zip(first, preview[:PIXELS])):
 		raise ValueError("Raw and normalized pixels disagree")
 	grid = figure("First 25 training images", 5, 5, 990, 1135)
@@ -234,15 +186,51 @@ def main():
 
 	# 3. Build Flatten → Dense(128) → ReLU → Dense(10) with trainable biases.
 	model = Classifier(runtime)
-	parameters = model.parameters()
+	parameters = model.all_parameters()
 	parameter_count = sum(parameter.data().num_elements for parameter in parameters)
 	if len(parameters) != 4 or parameter_count != 101_770:
 		raise ValueError(f"Unexpected classifier parameter count: {parameter_count}")
 	optimizer = oa.ml.AdamW(parameters, learning_rate=0.001, epsilon=1e-7, weight_decay=0.0)
 	print(f"Flatten (784) → Linear (128) → ReLU → Linear (10), {parameter_count:,} parameters", flush=True)
 
-	# 4. Fit on training logits, then evaluate the complete held-out split.
-	history = fit(runtime, model, train, train_labels, optimizer, args.epochs)
+	# 4. Select the best validation epoch using only the official training split.
+	train_batches = loader(runtime, train, train_classes[:TRAIN_COUNT], start=0, shuffle=True)
+	validation_batches = loader(
+		runtime, train, train_classes[TRAIN_COUNT:], start=TRAIN_COUNT,
+	)
+	test_batches = loader(runtime, test, test_classes)
+
+	def validation():
+		return oa.ml.Training.evaluate(
+			model.forward, validation_batches, oa.ml.loss.cross_entropy, categorical_accuracy=True,
+		)
+
+	manager = oa.ml.CheckpointManager(
+		oa.ml.CheckpointManagerConfig(
+			directory=str(args.output / "checkpoints"), model_name="fashion_mnist", metric_name="val_loss",
+		),
+		runtime=runtime,
+	)
+	training = oa.ml.Training(optimizer, runtime=runtime)
+	training.add_callback(oa.ml.ProgressBarCallback())
+	training.add_callback(oa.ml.SummaryCallback())
+	run = training.fit(
+		model, train_batches, oa.ml.loss.cross_entropy, epochs=args.epochs,
+		categorical_accuracy=True, validation=validation, checkpoint=manager,
+	)
+	if run.best_epoch is None:
+		raise ValueError("Missing best validation checkpoint")
+	history = []
+	for row in run.epochs:
+		validation_result = row.validation
+		if (row.samples != TRAIN_COUNT or validation_result is None
+				or validation_result.samples != len(train_classes) - TRAIN_COUNT
+				or not math.isfinite(row.loss) or not math.isfinite(validation_result.loss)):
+			raise ValueError("Incomplete or invalid training history")
+		history.append({
+			"epoch": row.epoch, "loss": row.loss, "accuracy": dict(row.metrics)["accuracy"],
+			"val_loss": validation_result.loss, "val_accuracy": validation_result.accuracy,
+		})
 	plot = figure("Training history", 1, 2, 840, 300)
 	for column, name in enumerate(("loss", "accuracy")):
 		axes = plot.ax(0, column)
@@ -250,12 +238,12 @@ def main():
 		axes.x_label("Epoch")
 		axes.plot_xy([row["epoch"] for row in history], [row[name] for row in history])
 	save(plot, "03_training_history")
-	test_loss, test_accuracy, probabilities = evaluate(runtime, model, test, test_classes)
-	print(f"test: loss={test_loss:.5f} accuracy={test_accuracy:.2%}", flush=True)
+	test_loss, test_accuracy, probabilities = evaluate(model, test_batches, test_classes)
+	print(f"Best validation epoch {run.best_epoch} · test loss={test_loss:.5f} accuracy={test_accuracy:.2%}", flush=True)
 
 	# 5. Inspect test probabilities. Captions show predicted class, confidence, and truth.
 	print(f"test[0]: {probabilities[0]} → {CLASSES[argmax(probabilities[0])]} ({CLASSES[test_classes[0]]})")
-	test_preview = test.slice(0, 0, 15).div_scalar(255.0).read_f32()
+	test_preview = test.slice(0, 0, 15).read_f32()
 	for index in (0, 12):
 		save(prediction_grid(test_preview, test_classes, probabilities, [index], 1, f"Test image {index}"),
 		     f"04_prediction_{index:02}")
@@ -267,7 +255,7 @@ def main():
 	          if argmax(row) != label)
 	error = max(errors, key=lambda index: max(probabilities[index]), default=None)
 	if error is not None:
-		pixels = test.slice(0, error, error + 1).div_scalar(255.0).read_f32()
+		pixels = test.slice(0, error, error + 1).read_f32()
 		save(
 			prediction_grid(pixels, [test_classes[error]], [probabilities[error]], [0], 1,
 			                f"Most confident error · test image {error}"),
@@ -275,7 +263,7 @@ def main():
 		)
 
 	# 6. Insert an explicit batch axis and predict test image 1 on its own.
-	image = test.slice(0, 1, 2).div_scalar(255.0).reshape([SIDE, SIDE])
+	image = test.slice(0, 1, 2).reshape([SIDE, SIDE])
 	single = image.reshape([1, SIDE, SIDE])
 	single_scores = model.forward(single).softmax(-1).read_f32()
 	if any(abs(a - b) > 2e-5 for a, b in zip(single_scores, probabilities[1], strict=True)):
@@ -287,7 +275,9 @@ def main():
 
 	results = {
 		"class_names": CLASSES, "parameter_count": parameter_count, "batch_size": BATCH_SIZE,
-		"optimizer_steps": optimizer.step_count, "history": history,
+		"optimizer_steps": run.snapshot.step_count, "restored_steps": optimizer.step_count,
+		"train_samples": TRAIN_COUNT, "validation_samples": len(train_classes) - TRAIN_COUNT,
+		"best_epoch": run.best_epoch, "history": history,
 		"test_loss": test_loss, "test_accuracy": test_accuracy, "test_labels": test_classes,
 		"probabilities": probabilities, "single_probabilities": single_scores,
 	}

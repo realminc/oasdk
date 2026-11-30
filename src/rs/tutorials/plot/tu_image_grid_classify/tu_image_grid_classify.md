@@ -50,18 +50,18 @@ impl Module for MnistClassifier {
 }
 ```
 
-## 3. `ItTraining` drives the loop
+## 3. `Training` drives the loop
 
-Training is AdamW at lr 0.001 through `ItTraining` with the usual observers: `LossMetric`, `ProgressBar`, `TrainingSummary`. The data closure slices 64-image windows out of the training set and uploads them as `Matrix` batches; the step closure runs the forward pass under a `GradientTape` and backpropagates the cross-entropy loss.
+Training is AdamW at lr 0.001 through `Training` with the usual observers: `LossMetric`, `ProgressBarCallback`, `SummaryCallback`. The data closure slices 64-image windows out of the training set and uploads them as `Matrix` batches; the step closure runs the forward pass under a `GradientTape` and backpropagates the cross-entropy loss.
 
 ```rust
 let mut optimizer = oa::ml::AdamW::new(params, 0.001)?;
-let mut training = ItTraining::new(runtime, &mut optimizer, ItTrainingConfig {
+let mut training = Training::new(runtime, &mut optimizer, TrainingConfig {
 	total_steps: train_steps,
 	steps_per_epoch,
 	batch_size: BATCH as u64,
 	timer_name: "image_grid_classify_step".into(),
-	..ItTrainingConfig::default()
+	..TrainingConfig::default()
 })?;
 training.add_metric(&mut loss_metric);
 training.add_callback(&mut progress);
@@ -101,4 +101,4 @@ ax.legend(false);
 
 ## What you built
 
-End-to-end GPU pipeline: raw IDX bytes to trained MLP to a composited prediction grid, with the same figure renderable headlessly or in a live window. The full source is `sdk/rs/tutorials/plot/tu_image_grid_classify/tu_image_grid_classify.rs`. The same `ItTraining` workflow on a smaller model is on the MNIST tutorial page.
+End-to-end GPU pipeline: raw IDX bytes to trained MLP to a composited prediction grid, with the same figure renderable headlessly or in a live window. The full source is `sdk/rs/tutorials/plot/tu_image_grid_classify/tu_image_grid_classify.rs`. The same `Training` workflow on a smaller model is on the MNIST tutorial page.

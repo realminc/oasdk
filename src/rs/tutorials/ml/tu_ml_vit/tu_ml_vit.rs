@@ -1,4 +1,4 @@
-use oa::ml::{ItTraining, ItTrainingConfig, LossMetric, Module, ProgressBar, TrainingSummary};
+use oa::ml::{LossMetric, Module, ProgressBarCallback, SummaryCallback, Training, TrainingConfig};
 use oa::{Cli, LogMetrics};
 
 // Synthetic 3-class image task: horizontal bar, vertical bar, or diagonal
@@ -267,19 +267,19 @@ fn main() -> oa::Result<()> {
 	println!("training: {steps} steps · batch={batch} · tokens={TOKENS} · D={MODEL_WIDTH}");
 
 	let mut loss_metric = LossMetric::default();
-	let mut progress = ProgressBar::default();
-	let mut summary_callback = TrainingSummary::default();
-	let mut training = ItTraining::new(
+	let mut progress = ProgressBarCallback::default();
+	let mut summary_callback = SummaryCallback::new();
+	let mut training = Training::new(
 		&runtime,
 		&mut optimizer,
-		ItTrainingConfig {
+		TrainingConfig {
 			total_steps: steps as u64,
 			batch_size: batch as u64,
 			sequence_length: (NUM_PATCHES * PATCH_SIDE * PATCH_SIDE) as u64,
 			sequence_unit: "pixel".into(),
 			timer_name: "vit_training_step".into(),
 			enable_gpu_timing: true,
-			..ItTrainingConfig::default()
+			..TrainingConfig::default()
 		},
 	)?;
 	training.add_metric(&mut loss_metric);

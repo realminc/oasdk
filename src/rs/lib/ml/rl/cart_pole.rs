@@ -97,6 +97,19 @@ impl Default for CartPoleConfig {
 	}
 }
 
+/// Device-resident CartPole episode state captured at a quiescent boundary.
+///
+/// Produced by [`CartPole::capture_state`] and consumed by
+/// [`CartPole::restore_state`] for exact training resume. The matrices are
+/// deep copies; the snapshot owns no environment lifetime.
+#[must_use]
+pub struct CartPoleState {
+	state: Matrix,
+	done: Matrix,
+	episode_steps: Matrix,
+	episode_index: Matrix,
+}
+
 /// Vectorized GPU CartPole workload over the reusable Environment lifecycle.
 #[must_use]
 pub struct CartPole<'runtime> {
@@ -215,6 +228,60 @@ impl<'runtime> CartPole<'runtime> {
 		&self.episode_index
 	}
 
+	/// Snapshot every piece of episode state that carries across a quiescent
+	/// collection/update boundary.
+	///
+	/// The capture deep-copies the four device-resident state matrices. Step
+	/// output buffers are excluded: they are overwritten by the next recorded
+	/// step and carry no meaning between transactions. The environment must be
+	/// idle — no open transaction and no pending submission — so the copies
+	/// read settled values.
+	///
+	/// # Errors
+	///
+	/// Returns an error when device copies fail.
+	pub fn capture_state(&self) -> Result<CartPoleState> {
+		Ok(CartPoleState {
+			state: self.state.copy()?,
+			done: self.done.copy()?,
+			episode_steps: self.episode_steps.copy()?,
+			episode_index: self.episode_index.copy()?,
+		})
+	}
+
+	/// Restore a previously captured state snapshot.
+	///
+	/// The environment must be newly constructed or idle: restoration replaces
+	/// the state matrix handles, so any program captured before the restore
+	/// would keep reading the pre-restore buffers. Fresh exact-resume flows
+	/// restore before any collection or capture, keeping every later binding
+	/// consistent. The restore re-copies the snapshot so repeated restores of
+	/// one snapshot cannot alias.
+	///
+	/// # Errors
+	///
+	/// Returns an error when the snapshot geometry or lane count mismatches,
+	/// or device copies fail.
+	pub fn restore_state(&mut self, snapshot: &CartPoleState) -> Result<()> {
+		if snapshot.state.shape() != self.state.shape()
+			|| snapshot.done.shape() != self.done.shape()
+			|| snapshot.episode_steps.shape() != self.episode_steps.shape()
+			|| snapshot.episode_index.shape() != self.episode_index.shape()
+		{
+			return Err(Error::invalid_argument(
+				"CartPole state snapshot geometry does not match the environment",
+			));
+		}
+		self.state = snapshot.state.copy()?;
+		self.done = snapshot.done.copy()?;
+		self.episode_steps = snapshot.episode_steps.copy()?;
+		self.episode_index = snapshot.episode_index.copy()?;
+		self.pending_seed = None;
+		self.has_committed_state = true;
+		self.has_pending_full_reset = false;
+		Ok(())
+	}
+
 	fn effective_seed(&self) -> u64 {
 		self.pending_seed.unwrap_or(self.config.seed)
 	}
@@ -288,6 +355,10 @@ impl Environment for CartPole<'_> {
 
 	fn execution_mut(&mut self) -> &mut EnvironmentExecution {
 		&mut self.execution
+	}
+
+	fn holds_committed_state(&self) -> bool {
+		self.has_committed_state
 	}
 
 	fn record_reset(&mut self, seed: u64) -> Result<()> {

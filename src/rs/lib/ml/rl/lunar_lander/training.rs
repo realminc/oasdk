@@ -6,8 +6,8 @@
 //! `oa::ml`; this module only owns the concrete Lunar curriculum and telemetry.
 
 use oa::ml::{
-	ActorCritic, AdamW, CategoricalActorCritic, GradientTape, ItTraining, ItTrainingConfig, Module,
-	PpoTrainer, RolloutBuffer, RolloutConfig, RolloutTransition, environment::Environment, loss,
+	ActorCritic, AdamW, CategoricalActorCritic, GradientTape, Module, PpoTrainer, RolloutBuffer,
+	RolloutConfig, RolloutTransition, Training, TrainingConfig, environment::Environment, loss,
 	policy,
 };
 use oa::{Error, Matrix, Result, Runtime, matrix};
@@ -358,15 +358,15 @@ pub fn pretrain_scripted_teacher(
 	let mut order = (0..samples.len()).collect::<Vec<_>>();
 	let mut random = Shuffle64::new(config.shuffle_seed);
 	{
-		let mut training = ItTraining::new_eager(
+		let mut training = Training::new_eager(
 			runtime,
 			&mut optimizer,
-			ItTrainingConfig {
+			TrainingConfig {
 				total_steps,
 				steps_per_epoch: steps_per_epoch as u64,
 				batch_size: config.batch_size as u64,
 				timer_name: "lunar_teacher_imitation".into(),
-				..ItTrainingConfig::default()
+				..TrainingConfig::default()
 			},
 		)?;
 		let mut completed_steps = 0_u64;

@@ -8,7 +8,8 @@ from pathlib import Path
 
 
 def compare(rust, python):
-	for name in ("class_names", "parameter_count", "batch_size", "optimizer_steps", "test_labels"):
+	for name in ("class_names", "parameter_count", "batch_size", "train_samples", "validation_samples",
+	             "best_epoch", "optimizer_steps", "restored_steps", "test_labels"):
 		if rust[name] != python[name]:
 			raise ValueError(f"Runs disagree on {name}")
 
@@ -19,7 +20,7 @@ def compare(rust, python):
 	for left, right in zip(rust["history"], python["history"], strict=True):
 		if left["epoch"] != right["epoch"] or any(
 			not math.isclose(left[name], right[name], abs_tol=2e-5, rel_tol=0)
-			for name in ("loss", "accuracy")
+			for name in ("loss", "accuracy", "val_loss", "val_accuracy")
 		):
 			raise ValueError(f"Runs disagree on epoch metrics: {left} vs {right}")
 

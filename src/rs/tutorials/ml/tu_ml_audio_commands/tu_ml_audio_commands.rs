@@ -1,6 +1,7 @@
 //! Train and inspect the TensorFlow mini Speech Commands workload with OA.
 
 use std::{
+	cell::Cell,
 	path::{Path, PathBuf},
 	rc::Rc,
 };
@@ -9,10 +10,12 @@ use anyhow::{Context, Result, ensure};
 use oa::{
 	Audio, AudioChannelLayout, Image, Matrix, Runtime,
 	audio::{ResampleConfig, StftConfig},
+	data::{DataLoader, DataLoaderConfig},
 	image::{ImageFormat, ImageLayout, InterpolationMode},
 	ml::{
-		self, AdamW, GradientTape, ItTraining, ItTrainingConfig, LossMetric, Module, ProgressBar,
-		TrainingSummary, nn,
+		self, AdamW, EarlyStopMode, EarlyStoppingCallback, GradientTape, LossMetric, Module,
+		ProgressBarCallback, SummaryCallback, Training, TrainingCallback, TrainingCallbackContext,
+		TrainingConfig, TrainingControl, ValidationCallback, ValidationResult, nn,
 	},
 };
 use oads::{MiniSpeechCommands, MiniSpeechCommandsConfig};
@@ -25,6 +28,26 @@ const BINS: usize = 129;
 const SIDE: usize = 32;
 const SEED: u64 = 42;
 const CHUNK: usize = 64;
+
+/// Commits the validation accuracy the validation closure publishes through
+/// its shared cell. Registered after the validation callback, so the cell
+/// already carries this boundary's value — commit order is registration order.
+struct ValidationAccuracyCommit {
+	accuracy: Rc<Cell<f64>>,
+}
+
+impl TrainingCallback for ValidationAccuracyCommit {
+	fn on_epoch_end(
+		&mut self,
+		context: &mut TrainingCallbackContext<'_>,
+	) -> oa::Result<TrainingControl> {
+		let accuracy = self.accuracy.get();
+		if accuracy.is_finite() {
+			context.commit_metric("validation", "accuracy", accuracy);
+		}
+		Ok(TrainingControl::Continue)
+	}
+}
 
 fn arg(flag: &str) -> Option<String> {
 	std::env::args().skip_while(|value| value != flag).nth(1)
@@ -175,36 +198,45 @@ type Confusion = [[u32; COMMANDS.len()]; COMMANDS.len()];
 
 fn evaluate(
 	model: &impl Module,
-	features: &[f32],
+	batches: &mut DataLoader<'_>,
 	labels: &[u32],
-	batch: usize,
 	confusion: bool,
 ) -> Result<(f64, f64, Confusion)> {
-	let mut correct = 0_u64;
-	let mut loss_sum = 0.0;
-	let mut table = [[0; COMMANDS.len()]; COMMANDS.len()];
-	for (block, targets) in labels.chunks(batch).enumerate() {
-		let begin = block * batch * SIDE * SIDE;
-		let end = begin + targets.len() * SIDE * SIDE;
-		let input = Matrix::new_from_slice([targets.len(), 1, SIDE, SIDE], &features[begin..end])?;
-		let target = Matrix::new_from_slice([targets.len()], targets)?;
-		let logits = model.forward(&input)?;
-		correct += u64::from(logits.categorical_accuracy_count(&target)?.read::<u32>()?[0]);
-		loss_sum +=
-			f64::from(ml::loss::cross_entropy(&logits, &target)?.read_f32()?[0]) * targets.len() as f64;
-		if confusion {
+	let _mode = model.scoped_eval();
+	let mut predictions = Vec::with_capacity(labels.len());
+	let report = Training::evaluate_prediction_batches(
+		batches,
+		|batch| {
+			let logits = model.forward(batch)?;
 			let scores = logits.read_f32()?;
 			let (rows, remainder) = scores.as_chunks::<{ COMMANDS.len() }>();
-			ensure!(
-				rows.len() == targets.len() && remainder.is_empty(),
-				"invalid logits shape"
-			);
-			for (&label, row) in targets.iter().zip(rows) {
-				table[label as usize][argmax(row)] += 1;
+			if !remainder.is_empty() {
+				return Err(oa::Error::invalid_argument("invalid logits shape"));
 			}
-		}
-	}
+			predictions.extend(rows.iter().map(|row| argmax(row)));
+			Ok(logits)
+		},
+		ml::loss::cross_entropy,
+		true,
+	)?;
+	ensure!(
+		report.summary.samples == labels.len() as u64 && predictions.len() == labels.len(),
+		"evaluation consumed an unexpected number of samples"
+	);
+	let correct = predictions
+		.iter()
+		.zip(labels)
+		.filter(|(prediction, label)| **prediction == **label as usize)
+		.count() as u64;
+	ensure!(
+		report.correct == Some(correct),
+		"host predictions disagree with the device accuracy count"
+	);
+	let mut table = [[0; COMMANDS.len()]; COMMANDS.len()];
 	if confusion {
+		for (&label, &prediction) in labels.iter().zip(&predictions) {
+			table[label as usize][prediction] += 1;
+		}
 		ensure!(
 			(0..COMMANDS.len())
 				.map(|i| u64::from(table[i][i]))
@@ -214,8 +246,10 @@ fn evaluate(
 		);
 	}
 	Ok((
-		correct as f64 / labels.len() as f64,
-		loss_sum / labels.len() as f64,
+		report
+			.accuracy()
+			.context("classification evaluation did not count correct predictions")?,
+		report.summary.loss,
 		table,
 	))
 }
@@ -362,6 +396,22 @@ fn main() -> Result<()> {
 		labels_for(val_idx),
 		labels_for(test_idx),
 	);
+	let split_loader = |features: &[f32], labels: &[u32]| -> Result<DataLoader<'static>> {
+		let input = Matrix::new_from_slice([labels.len(), 1, SIDE, SIDE], features)?;
+		Ok(DataLoader::classification(
+			&runtime,
+			input,
+			labels.to_vec(),
+			DataLoaderConfig {
+				batch_size: batch as i32,
+				shuffle: false,
+				seed: SEED,
+				drop_last: false,
+			},
+		)?)
+	};
+	let mut val_batches = split_loader(&val_features, &val_labels)?;
+	let mut test_batches = split_loader(&test_features, &test_labels)?;
 	let no_index = test_idx
 		.iter()
 		.copied()
@@ -398,40 +448,73 @@ fn main() -> Result<()> {
 	let steps = step_limit.unwrap_or(epochs * windows);
 	let clip_feature_len = SIDE * SIDE;
 	let mut loss_metric = LossMetric::default();
-	let mut progress = ProgressBar::default();
-	let mut summary_callback = TrainingSummary::default();
-	let mut training = ItTraining::new(
+	let mut progress = ProgressBarCallback::default();
+	let mut summary_callback = SummaryCallback::new();
+	let val_accuracy = Rc::new(Cell::new(f64::NAN));
+	let validation_accuracy = Rc::clone(&val_accuracy);
+	let mut validation = ValidationCallback::new(
+		|_snapshot| {
+			let (accuracy, loss, _) = evaluate(&model, &mut val_batches, &val_labels, false)
+				.map_err(|error| oa::Error::internal(error.to_string()))?;
+			validation_accuracy.set(accuracy);
+			Ok(ValidationResult {
+				loss,
+				batches: val_labels.len().div_ceil(batch) as u64,
+				samples: val_labels.len() as u64,
+			})
+		},
+		"val_loss",
+		windows as u64,
+	)?;
+	// Early stopping reads the value the validation callback commits to the
+	// shared history bus — no shared-metric handle wiring at all.
+	let mut early_stop = EarlyStoppingCallback::new_with_committed(
+		2,
+		0.0,
+		EarlyStopMode::Min,
+		"validation",
+		"val_loss",
+	)?;
+	// Epoch accuracy accumulates on the device inside the captured step: the
+	// metric owns persistent run state replaying with the program, so no
+	// per-step accuracy readback exists. The only observation is one readback
+	// per epoch boundary inside the metric's own commit, and epoch isolation
+	// is exact cumulative differencing — no reset operation and no extra
+	// session work is needed.
+	let mut train_accuracy = oa::ml::AccuracyMetric::new_with_runtime(&runtime, "accuracy")?;
+	let accuracy_observer = train_accuracy.observer();
+	let mut validation_accuracy_commit = ValidationAccuracyCommit {
+		accuracy: Rc::clone(&val_accuracy),
+	};
+	let mut training = Training::new(
 		&runtime,
 		&mut optimizer,
-		ItTrainingConfig {
+		TrainingConfig {
 			total_steps: steps as u64,
 			steps_per_epoch: windows as u64,
 			batch_size: batch as u64,
 			source_unit: "clip".into(),
 			timer_name: "commands_training_step".into(),
 			enable_gpu_timing: true,
-			..ItTrainingConfig::default()
+			..TrainingConfig::default()
 		},
 	)?;
 	training.add_metric(&mut loss_metric);
+	training.add_metric(&mut train_accuracy);
 	training.add_callback(&mut progress);
 	training.add_callback(&mut summary_callback);
+	training.add_callback(&mut validation);
+	training.add_callback(&mut validation_accuracy_commit);
+	training.add_callback(&mut early_stop);
 
 	let mut history = Vec::new();
-	let mut best_loss = f64::INFINITY;
-	let mut stale_epochs = 0;
 	let mut order = Vec::new();
-	// The per-step accuracy count is recorded as an extra program output and
-	// read back after each step — the same readback the loss metric uses.
-	let step_correct = std::cell::RefCell::new(Option::<oa::Matrix>::None);
-	let mut epoch_correct = 0_u64;
-	let mut epoch_clips = 0_u64;
 	for step in 0..steps {
 		training.record_source_units(batch as u64);
 		if step % windows == 0 {
 			order = shuffled(train_idx.len(), SEED + (step / windows) as u64)?;
 		}
-		assert!(training.step(
+		let continue_training = training.step(
 			|| {
 				let begin = (step % windows) * batch;
 				let rows = &order[begin..begin + batch];
@@ -452,45 +535,44 @@ fn main() -> Result<()> {
 				let logits = model.forward(&input)?;
 				let loss = oa::ml::loss::cross_entropy(&logits, &target)?;
 				tape.backward(&loss)?;
-				*step_correct.borrow_mut() =
-					Some(oa::matrix::categorical_accuracy_count(&logits, &target)?);
+				accuracy_observer.observe(&logits, &target)?;
 				Ok(loss)
 			},
-		)?);
-		if let Some(count) = &*step_correct.borrow() {
-			epoch_correct += count.read::<u32>()?[0] as u64;
+		)?;
+		if !continue_training {
+			println!("Early stopping: validation loss did not improve for two epochs");
+			break;
 		}
-		epoch_clips += batch as u64;
 		let snapshot = training.snapshot();
 		if snapshot.is_epoch_boundary() {
-			model.eval();
-			let (val_accuracy, val_loss, _) = evaluate(&model, &val_features, &val_labels, batch, false)?;
-			model.train(true);
+			// Every printed and recorded value comes from the committed history
+			// bus — the display never re-derives a number a callback committed.
+			let committed = training.committed_metrics();
+			let latest = |split: &str, name: &str| {
+				committed
+					.iter()
+					.rev()
+					.find(|entry| entry.split == split && entry.name == name)
+					.map(|entry| entry.value)
+					.unwrap_or(f64::NAN)
+			};
+			let epoch_accuracy = latest("train", "accuracy");
+			let epoch_loss = latest("train", "loss");
+			let val_loss = latest("validation", "val_loss");
+			let val_accuracy = latest("validation", "accuracy");
 			let seconds = snapshot.epoch_elapsed().as_secs_f64();
 			println!(
 				"  {}/{} — {seconds:.1}s {:.0} ms/step · accuracy: {:.4} · loss: {:.4} · val_accuracy: {val_accuracy:.4} · val_loss: {val_loss:.4}",
 				snapshot.step_in_epoch(),
 				snapshot.steps_in_epoch(),
 				seconds * 1e3 / snapshot.steps_in_epoch().max(1) as f64,
-				epoch_correct as f64 / epoch_clips.max(1) as f64,
-				snapshot.epoch_mean_loss(),
+				epoch_accuracy,
+				epoch_loss,
 			);
 			history.push(json!({
-				"loss": snapshot.epoch_mean_loss(), "accuracy": epoch_correct as f64 / epoch_clips as f64,
+				"loss": epoch_loss, "accuracy": epoch_accuracy,
 				"val_loss": val_loss, "val_accuracy": val_accuracy,
 			}));
-			if val_loss < best_loss {
-				best_loss = val_loss;
-				stale_epochs = 0;
-			} else {
-				stale_epochs += 1;
-				if stale_epochs >= 2 {
-					println!("Early stopping after two epochs without validation loss improvement");
-					break;
-				}
-			}
-			epoch_correct = 0;
-			epoch_clips = 0;
 		}
 	}
 	let diagnostics = training
@@ -513,7 +595,7 @@ fn main() -> Result<()> {
 		diagnostics.command_cache_hit_count()
 	);
 	model.eval();
-	let (accuracy, loss, confusion) = evaluate(&model, &test_features, &test_labels, batch, true)?;
+	let (accuracy, loss, confusion) = evaluate(&model, &mut test_batches, &test_labels, true)?;
 	let scores = predict(&model, &waveform, &runtime, mean, inv_std)?;
 	ensure!(
 		(scores.iter().sum::<f32>() - 1.0).abs() < 2e-5,

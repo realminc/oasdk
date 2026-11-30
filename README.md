@@ -1,8 +1,14 @@
+<p align="center">
+  <a href="https://dev.realm.software/oa/reference/sdk">
+    <img src="asset/image/coverMl.jpg" width="100%" alt="OA SDK machine learning cover">
+  </a>
+</p>
+
 # OA SDK
 
-Runnable source-companion validation, workloads, and language previews for
-the OA runtime. The SDK is a separate `oasdk` Cargo crate in this repository that consumes `oa`'s
-public API only; it does not reach into private runtime modules.
+**Runnable tutorials, examples, and benchmarks for the OA runtime.**
+
+The SDK is a standalone `oasdk` Cargo crate that builds on OA's public API.
 
 ## Structure
 
@@ -44,16 +50,16 @@ complete contact/terminal episodes against independent scalar host oracles.
 ## Rust tutorials and examples
 
 ```sh
-cargo run -p sdk --release --example tu_core_matmul_intro
-cargo run -p sdk --release --example tu_nlp_char_transformer
-cargo run -p sdk --release --example tu_rl_cart_pole_ppo
+cargo run --release --example tu_core_basics
+cargo run --release --example tu_nlp_char_transformer
+cargo run --release --example tu_rl_cart_pole_ppo
 ```
 
 Tutorial targets are prefixed `tu_*`, examples `ex_*`, benchmarks `bench_*`/`*_bench`,
 and profilers `*_profile`. The complete canonical 5x3 NLP comparison matrix
 (RNN, GRU, Transformer, sparse MoE, Mamba-3 over Char, packed-U8 Byte, and BPE
 tokenizers) plus the `tu_nlp_byte_empyrealm` fidelity variant is under
-`rs/tutorials/ml/nlp/`.
+`src/rs/tutorials/ml/nlp/`.
 
 The [Fashion-MNIST walkthrough](src/py/tutorials/ml/tu_ml_fashion_mnist/tu_ml_fashion_mnist.md)
 trains and verifies the same clothing classifier in Rust and Python using OADS
@@ -68,18 +74,21 @@ installs the `oa` import package and mirrors Rust's public module structure:
 import oa
 
 runtime = oa.Runtime()
-one = oa.matrix.ones(runtime, [2, 3])
-total = oa.matrix.add(one, oa.matrix.full(runtime, [2, 3], 2.0))
-assert total.to_list() == [3.0] * 6
+one = oa.matrix.ones([2, 3], runtime)
+total = oa.matrix.add(one, oa.matrix.full([2, 3], 2.0, runtime))
+assert total.read_f32() == [3.0] * 6
 ```
 
-Python mirrors Rust module ownership: stateless operations live in
-`oa.matrix`, and host observation through `read_f32()` or `to_list()` is the
-synchronization boundary. The canonical PyO3 crate lives at `src/py/`; root
-`pyproject.toml` and `uv.lock` own packaging. Python examples and tutorials
-live under `src/py/{examples,tutorials}` and run against the built extension:
+Install `oapython` from PyPI or use a native extension built from the OA
+checkout. Python examples and tutorials live under
+`src/py/{examples,tutorials}`:
 
 ```sh
-python3 tool/build/workflow.py --profile debug --python-only
-.venv/bin/python -m unittest discover -s test/py -v
+python src/py/tutorials/ml/tu_ml_basics/tu_ml_basics.py
 ```
+
+<p align="center">
+  <a href="https://realm.software/">
+    <img src="asset/docs/readme/realmIdentityAscii.gif" width="100%" alt="Realm animated ASCII identity">
+  </a>
+</p>

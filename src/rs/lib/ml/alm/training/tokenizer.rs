@@ -5,9 +5,9 @@ use std::{cell::Cell, rc::Rc};
 use oa::{
 	Error, Matrix, Result, Runtime, matrix,
 	ml::{
-		AdamW, Checkpoint, CheckpointManager, CheckpointManagerConfig, GradientTape, ItTraining,
-		ItTrainingConfig, LinearWarmupCosineScheduler, LossAggregation, LossMetric, LrScheduler,
-		Module, ProgressBar, TrainingSummary, Validation, loss,
+		AdamW, CheckpointCallback, CheckpointManager, CheckpointManagerConfig, GradientTape,
+		LinearWarmupCosineScheduler, LossAggregation, LossMetric, LrScheduler, Module,
+		ProgressBarCallback, SummaryCallback, Training, TrainingConfig, ValidationCallback, loss,
 	},
 };
 
@@ -129,7 +129,7 @@ pub fn train_tokenizer<T: AsRef<[f32]>>(
 /// Train the tokenizer and evaluate one held-out split at every epoch end.
 ///
 /// This is the same training implementation as [`train_tokenizer`]; the extra
-/// argument only attaches OA's shared [`Validation`] callback.
+/// argument only attaches OA's shared [`ValidationCallback`] callback.
 ///
 /// # Errors
 ///
@@ -234,15 +234,15 @@ pub fn train_tokenizer_with_validation<T: AsRef<[f32]>>(
 		config.minimum_learning_rate,
 	)?;
 	optimizer.set_learning_rate(schedule.learning_rate(resumed_from_step.saturating_add(1)))?;
-	let mut schedule_callback = oa::ml::LearningRateScheduler::new(&schedule);
+	let mut schedule_callback = oa::ml::LearningRateCallback::new(&schedule);
 	let mut loss_metric = LossMetric::new("reconstruction", LossAggregation::Mean);
-	let mut progress = ProgressBar::default();
-	let mut summary = TrainingSummary::new(true);
+	let mut progress = ProgressBarCallback::default();
+	let mut summary = SummaryCallback::new();
 	let latest_validation = Rc::new(Cell::new(None));
 	let mut validation_callback = validation
 		.map(|specification| {
 			let latest_validation = Rc::clone(&latest_validation);
-			Validation::new(
+			ValidationCallback::new(
 				move |_| {
 					let report = evaluate_tokenizer(
 						runtime,
@@ -258,10 +258,10 @@ pub fn train_tokenizer_with_validation<T: AsRef<[f32]>>(
 			)
 		})
 		.transpose()?;
-	let validation_metric = validation_callback.as_ref().map(Validation::metric);
+	let validation_metric = validation_callback.as_ref().map(ValidationCallback::metric);
 	let mut checkpoint_callback = match (config.checkpoint.as_ref(), checkpoint_manager.as_mut()) {
 		(Some(checkpoint), Some(manager)) => {
-			let mut callback = Checkpoint::new(manager, tokenizer);
+			let mut callback = CheckpointCallback::new(manager, tokenizer);
 			callback.set_save_every(checkpoint.save_every);
 			callback.set_restore_best(checkpoint.restore_best);
 			callback.set_verbose(checkpoint.verbose);
@@ -272,10 +272,10 @@ pub fn train_tokenizer_with_validation<T: AsRef<[f32]>>(
 		}
 		_ => None,
 	};
-	let mut training = ItTraining::new_eager_checkpointable(
+	let mut training = Training::new_eager_checkpointable(
 		runtime,
 		&mut optimizer,
-		ItTrainingConfig {
+		TrainingConfig {
 			initial_step: resumed_from_step,
 			total_steps,
 			steps_per_epoch,
@@ -284,7 +284,7 @@ pub fn train_tokenizer_with_validation<T: AsRef<[f32]>>(
 			sequence_unit: "frame".into(),
 			timer_name: "alm_tokenizer_step".into(),
 			enable_gpu_timing: config.enable_gpu_timing,
-			..ItTrainingConfig::default()
+			..TrainingConfig::default()
 		},
 	)?;
 	training.add_metric(&mut loss_metric);

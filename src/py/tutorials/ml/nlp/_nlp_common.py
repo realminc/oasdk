@@ -1,7 +1,7 @@
 """Shared training loops for the OA Rust-parity NLP suite.
 
 Mirrors src/rs/lib/ml/rs and the Rust tutorial loops: every loop is driven
-by `oa.ml.ItTraining` so the same lifecycle, progress bar, training summary,
+by `oa.ml.Training` so the same lifecycle, progress bar, training summary,
 metrics log, whole-program capture, and program diagnostics apply in both
 languages. The canonical workload constants, corpus samplers, and greedy
 generation helpers live here as plain host-side Python over the shipped
@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 import oa
 
-# Match the native tutorials' unbuffered interleaving with ProgressBar output.
+# Match the native tutorials' unbuffered interleaving with ProgressBarCallback output.
 sys.stdout.reconfigure(line_buffering=True)
 
 # ── Canonical workload (mirrors src/rs/lib/ml/rs) ─────────────────────────
@@ -412,7 +412,7 @@ def _print_header(title: str) -> None:
 
 
 def _train(
-	training: oa.ml.ItTraining,
+	training: oa.ml.Training,
 	model,
 	sampler,
 	runtime: oa.Runtime,
@@ -423,7 +423,7 @@ def _train(
 	source_units=None,
 	losses_out: list | None = None,
 ) -> tuple[float, list, list]:
-	"""Drive the ItTraining step loop; return (initial_loss, last_input, last_target)."""
+	"""Drive the Training step loop; return (initial_loss, last_input, last_target)."""
 	new_input = oa.Matrix.new_from_u8 if input_dtype == "u8" else oa.Matrix.new_from_u32
 	initial_loss = 0.0
 	last_input: list = []
@@ -522,11 +522,11 @@ def run_byte(tutorial: Tutorial, construct) -> None:
 	)
 
 	loss_metric = oa.ml.LossMetric()
-	progress = oa.ml.ProgressBar()
-	summary_callback = oa.ml.TrainingSummary()
-	training = oa.ml.ItTraining(
+	progress = oa.ml.ProgressBarCallback()
+	summary_callback = oa.ml.SummaryCallback()
+	training = oa.ml.Training(
 		optimizer,
-		oa.ml.ItTrainingConfig(
+		oa.ml.TrainingConfig(
 			total_steps=steps,
 			batch_size=batch,
 			sequence_length=CONTEXT_LENGTH,
@@ -666,11 +666,11 @@ def run_bpe(tutorial: Tutorial, construct) -> None:
 	)
 
 	loss_metric = oa.ml.LossMetric()
-	progress = oa.ml.ProgressBar()
-	summary_callback = oa.ml.TrainingSummary()
-	training = oa.ml.ItTraining(
+	progress = oa.ml.ProgressBarCallback()
+	summary_callback = oa.ml.SummaryCallback()
+	training = oa.ml.Training(
 		optimizer,
-		oa.ml.ItTrainingConfig(
+		oa.ml.TrainingConfig(
 			total_steps=steps,
 			batch_size=batch,
 			sequence_length=CONTEXT_LENGTH,
@@ -847,11 +847,11 @@ def run_char(tutorial: CharTutorial, construct) -> None:
 		)
 
 	loss_metric = oa.ml.LossMetric()
-	progress = oa.ml.ProgressBar()
-	summary_callback = oa.ml.TrainingSummary()
-	training = oa.ml.ItTraining(
+	progress = oa.ml.ProgressBarCallback()
+	summary_callback = oa.ml.SummaryCallback()
+	training = oa.ml.Training(
 		optimizer,
-		oa.ml.ItTrainingConfig(
+		oa.ml.TrainingConfig(
 			total_steps=steps,
 			batch_size=batch,
 			sequence_length=CONTEXT_LENGTH,

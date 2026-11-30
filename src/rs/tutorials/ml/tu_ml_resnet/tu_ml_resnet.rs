@@ -1,5 +1,10 @@
-use oa::ml::{ItTraining, ItTrainingConfig, LossMetric, Module, ProgressBar, TrainingSummary};
-use oa::{Cli, LogMetrics};
+use std::rc::Rc;
+
+use oa::ml::{
+	LossMetric, Module, ModuleRegistry, ProgressBarCallback, SummaryCallback, Training,
+	TrainingConfig,
+};
+use oa::{Cli, DeviceSelection, LogMetrics};
 
 // Synthetic 3-class image task shared with tu_ml_vit: horizontal bar,
 // vertical bar, or diagonal stripe on a 16x16 grayscale grid with light
@@ -11,11 +16,22 @@ const TRAINING_STEPS: usize = 200;
 const BATCH_SIZE: usize = 32;
 const EVAL_IMAGES: usize = 64;
 
-#[derive(Default)]
 struct ResNetConfig {
 	steps: u64,
 	batch: u64,
 	lr: f32,
+	device: i64,
+}
+
+impl Default for ResNetConfig {
+	fn default() -> Self {
+		Self {
+			steps: 0,
+			batch: 0,
+			lr: 0.0,
+			device: -1,
+		}
+	}
 }
 
 struct ShapeRng(u64);
@@ -83,35 +99,50 @@ fn next_batch(rng: &mut ShapeRng, batch: usize) -> (Vec<f32>, Vec<u32>) {
 // then a final relu. Channel counts stay constant so no projection skip
 // is required.
 struct ResidualBlock {
-	conv_a: oa::ml::nn::Conv2d,
-	norm_a: oa::ml::nn::BatchNorm2d,
+	conv_a: Rc<oa::ml::nn::Conv2d>,
+	norm_a: Rc<oa::ml::nn::BatchNorm2d>,
 	relu_a: oa::ml::nn::Relu,
-	conv_b: oa::ml::nn::Conv2d,
-	norm_b: oa::ml::nn::BatchNorm2d,
+	conv_b: Rc<oa::ml::nn::Conv2d>,
+	norm_b: Rc<oa::ml::nn::BatchNorm2d>,
 	relu_out: oa::ml::nn::Relu,
+	registry: ModuleRegistry,
 }
 
 impl ResidualBlock {
 	fn new(runtime: &oa::Runtime, seed: u64) -> oa::Result<Self> {
+		let conv_a = Rc::new(oa::ml::nn::Conv2d::new_with_seed_on(
+			runtime, CHANNELS, CHANNELS, 3, 1, 1, 1, seed,
+		)?);
+		let norm_a = Rc::new(oa::ml::nn::BatchNorm2d::new_on(runtime, CHANNELS)?);
+		let conv_b = Rc::new(oa::ml::nn::Conv2d::new_with_seed_on(
+			runtime,
+			CHANNELS,
+			CHANNELS,
+			3,
+			1,
+			1,
+			1,
+			seed.wrapping_add(1),
+		)?);
+		let norm_b = Rc::new(oa::ml::nn::BatchNorm2d::new_on(runtime, CHANNELS)?);
+		let mut registry = ModuleRegistry::new();
+		registry.register_module("conv_a", conv_a.clone())?;
+		registry.register_module("norm_a", norm_a.clone())?;
+		registry.register_module("conv_b", conv_b.clone())?;
+		registry.register_module("norm_b", norm_b.clone())?;
 		Ok(Self {
-			conv_a: oa::ml::nn::Conv2d::new_with_seed_on(runtime, CHANNELS, CHANNELS, 3, 1, 1, 1, seed)?,
-			norm_a: oa::ml::nn::BatchNorm2d::new_on(runtime, CHANNELS)?,
+			conv_a,
+			norm_a,
 			relu_a: oa::ml::nn::Relu::new(),
-			conv_b: oa::ml::nn::Conv2d::new_with_seed_on(
-				runtime,
-				CHANNELS,
-				CHANNELS,
-				3,
-				1,
-				1,
-				1,
-				seed.wrapping_add(1),
-			)?,
-			norm_b: oa::ml::nn::BatchNorm2d::new_on(runtime, CHANNELS)?,
+			conv_b,
+			norm_b,
 			relu_out: oa::ml::nn::Relu::new(),
+			registry,
 		})
 	}
+}
 
+impl Module for ResidualBlock {
 	fn forward(&self, input: &oa::Matrix) -> oa::Result<oa::Matrix> {
 		let hidden = self
 			.relu_a
@@ -120,41 +151,50 @@ impl ResidualBlock {
 		self.relu_out.forward(&oa::matrix::add(&hidden, input)?)
 	}
 
-	fn all_parameters(&self) -> oa::Result<Vec<oa::ml::Parameter>> {
-		let mut parameters = self.conv_a.all_parameters()?;
-		parameters.extend(self.norm_a.all_parameters()?);
-		parameters.extend(self.conv_b.all_parameters()?);
-		parameters.extend(self.norm_b.all_parameters()?);
-		Ok(parameters)
+	fn registry(&self) -> &ModuleRegistry {
+		&self.registry
 	}
 }
 
 struct ResNet {
-	stem_conv: oa::ml::nn::Conv2d,
-	stem_norm: oa::ml::nn::BatchNorm2d,
+	stem_conv: Rc<oa::ml::nn::Conv2d>,
+	stem_norm: Rc<oa::ml::nn::BatchNorm2d>,
 	stem_relu: oa::ml::nn::Relu,
-	blocks: Vec<ResidualBlock>,
+	blocks: Vec<Rc<ResidualBlock>>,
 	pool: oa::ml::nn::AdaptiveAvgPool2d,
 	flatten: oa::ml::nn::Flatten,
-	head: oa::ml::nn::Linear,
+	head: Rc<oa::ml::nn::Linear>,
+	registry: ModuleRegistry,
 }
 
 impl ResNet {
 	fn new(runtime: &oa::Runtime, seed: u64) -> oa::Result<Self> {
-		let stem_conv = oa::ml::nn::Conv2d::new_with_seed_on(runtime, 1, CHANNELS, 3, 1, 1, 1, seed)?;
-		let stem_norm = oa::ml::nn::BatchNorm2d::new_on(runtime, CHANNELS)?;
+		let stem_conv = Rc::new(oa::ml::nn::Conv2d::new_with_seed_on(
+			runtime, 1, CHANNELS, 3, 1, 1, 1, seed,
+		)?);
+		let stem_norm = Rc::new(oa::ml::nn::BatchNorm2d::new_on(runtime, CHANNELS)?);
 		let stem_relu = oa::ml::nn::Relu::new();
+		let mut registry = ModuleRegistry::new();
+		registry.register_module("stem_conv", stem_conv.clone())?;
+		registry.register_module("stem_norm", stem_norm.clone())?;
 		let mut blocks = Vec::new();
 		for layer in 0..2_usize {
-			blocks.push(ResidualBlock::new(
+			let block = Rc::new(ResidualBlock::new(
 				runtime,
 				seed.wrapping_add(3 + layer as u64 * 2),
 			)?);
+			registry.register_module(format!("block_{layer}"), block.clone())?;
+			blocks.push(block);
 		}
 		let pool = oa::ml::nn::AdaptiveAvgPool2d::new(1)?;
 		let flatten = oa::ml::nn::Flatten::new(1, -1);
-		let head =
-			oa::ml::nn::Linear::new_with_seed_on(runtime, CHANNELS, NUM_CLASSES, seed.wrapping_add(9))?;
+		let head = Rc::new(oa::ml::nn::Linear::new_with_seed_on(
+			runtime,
+			CHANNELS,
+			NUM_CLASSES,
+			seed.wrapping_add(9),
+		)?);
+		registry.register_module("head", head.clone())?;
 		Ok(Self {
 			stem_conv,
 			stem_norm,
@@ -163,27 +203,14 @@ impl ResNet {
 			pool,
 			flatten,
 			head,
+			registry,
 		})
 	}
+}
 
-	fn all_parameters(&self) -> oa::Result<Vec<oa::ml::Parameter>> {
-		let mut parameters = self.stem_conv.all_parameters()?;
-		parameters.extend(self.stem_norm.all_parameters()?);
-		for block in &self.blocks {
-			parameters.extend(block.all_parameters()?);
-		}
-		parameters.extend(self.head.all_parameters()?);
-		Ok(parameters)
-	}
-
-	fn num_parameters(&self) -> oa::Result<usize> {
-		Ok(
-			self
-				.all_parameters()?
-				.iter()
-				.map(|parameter| parameter.data().shape().iter().product::<usize>())
-				.sum(),
-		)
+impl Module for ResNet {
+	fn registry(&self) -> &ModuleRegistry {
+		&self.registry
 	}
 
 	// `input` is NCHW [B, 1, IMAGE_SIDE, IMAGE_SIDE]; logits are [B, C].
@@ -200,21 +227,22 @@ impl ResNet {
 	}
 }
 
-fn accuracy(logits: &oa::Matrix, labels: &[u32], batch: usize) -> oa::Result<f32> {
-	let values = logits.read_f32()?;
-	let correct = (0..batch)
-		.filter(|item| {
-			let row = &values[item * NUM_CLASSES..(item + 1) * NUM_CLASSES];
+fn accuracy(logits: &[f32], labels: &[u32]) -> f32 {
+	let (rows, _) = logits.as_chunks::<NUM_CLASSES>();
+	let correct = rows
+		.iter()
+		.zip(labels)
+		.filter(|(row, label)| {
 			let prediction = row
 				.iter()
 				.enumerate()
 				.max_by(|left, right| left.1.total_cmp(right.1))
 				.map(|(index, _)| index as u32)
 				.expect("nonempty class logits");
-			prediction == labels[*item]
+			prediction == **label
 		})
 		.count();
-	Ok(correct as f32 / batch as f32)
+	correct as f32 / labels.len() as f32
 }
 
 fn main() -> oa::Result<()> {
@@ -226,6 +254,11 @@ fn main() -> oa::Result<()> {
 	);
 	cli.add_option("--batch", |c: &mut ResNetConfig| &mut c.batch, "batch size");
 	cli.add_option("--lr", |c: &mut ResNetConfig| &mut c.lr, "learning rate");
+	cli.add_option(
+		"--device",
+		|c: &mut ResNetConfig| &mut c.device,
+		"Vulkan device index (-1 for automatic)",
+	);
 	if !cli.parse() {
 		return Ok(());
 	}
@@ -245,7 +278,14 @@ fn main() -> oa::Result<()> {
 		0.005
 	};
 
-	let runtime = oa::Runtime::new()?;
+	let selection = match cli.config().device {
+		-1 => DeviceSelection::Automatic,
+		index => DeviceSelection::Index(
+			usize::try_from(index)
+				.map_err(|_| oa::Error::invalid_argument("device index must be -1 or nonnegative"))?,
+		),
+	};
+	let runtime = oa::Runtime::builder().devices(selection).build()?;
 	oa::Runtime::set_default(runtime.clone());
 	let model = ResNet::new(&runtime, 0x7E57)?;
 	let mut optimizer = oa::ml::AdamW::new(model.all_parameters()?, lr)?;
@@ -263,19 +303,19 @@ fn main() -> oa::Result<()> {
 	println!("training: {steps} steps · batch={batch} · input=[B,1,{IMAGE_SIDE},{IMAGE_SIDE}]");
 
 	let mut loss_metric = LossMetric::default();
-	let mut progress = ProgressBar::default();
-	let mut summary_callback = TrainingSummary::default();
-	let mut training = ItTraining::new(
+	let mut progress = ProgressBarCallback::default();
+	let mut summary_callback = SummaryCallback::new();
+	let mut training = Training::new(
 		&runtime,
 		&mut optimizer,
-		ItTrainingConfig {
+		TrainingConfig {
 			total_steps: steps as u64,
 			batch_size: batch as u64,
 			sequence_length: (IMAGE_SIDE * IMAGE_SIDE) as u64,
 			sequence_unit: "pixel".into(),
 			timer_name: "resnet_training_step".into(),
 			enable_gpu_timing: true,
-			..ItTrainingConfig::default()
+			..TrainingConfig::default()
 		},
 	)?;
 	training.add_metric(&mut loss_metric);
@@ -320,23 +360,47 @@ fn main() -> oa::Result<()> {
 	let training_result = training.finish()?;
 	let final_training_loss = training_result.last_loss().unwrap_or_default();
 
-	// Evaluation shares the training-mode batch-statistics BatchNorm path:
-	// running statistics freeze at program-record time under captured replay,
-	// so the honest eval metric normalizes over the 64-image eval batch.
+	model.eval();
 	let (eval_images, eval_labels) = next_batch(&mut rng, EVAL_IMAGES);
 	let images = oa::Matrix::new_from_f32([EVAL_IMAGES, 1, IMAGE_SIDE, IMAGE_SIDE], &eval_images)?;
 	let labels = oa::Matrix::new_from_slice([EVAL_IMAGES], &eval_labels)?;
 	let logits = model.forward(&images)?;
 	let evaluation_loss = oa::ml::loss::cross_entropy(&logits, &labels)?.read_f32()?[0];
-	let evaluation_accuracy = accuracy(&logits, &eval_labels, EVAL_IMAGES)?;
+	let evaluation_logits = logits.read_f32()?;
+	let evaluation_accuracy = accuracy(&evaluation_logits, &eval_labels);
 
-	println!("\nEvaluation (batch-statistics BatchNorm):");
+	let single = oa::Matrix::new_from_f32(
+		[1, 1, IMAGE_SIDE, IMAGE_SIDE],
+		&eval_images[..IMAGE_SIDE * IMAGE_SIDE],
+	)?;
+	let single_logits = model.forward(&single)?.read_f32()?;
+	for (single, batched) in single_logits.iter().zip(&evaluation_logits[..NUM_CLASSES]) {
+		assert!(
+			(single - batched).abs() <= 1e-4,
+			"prediction changed with batch composition"
+		);
+	}
+
+	oa::Filesystem::create_directories(&log_dir)?;
+	let checkpoint = log_dir.join("resnet.oam");
+	assert_eq!(model.all_named_buffers()?.len(), 10);
+	oa::ml::save_checkpoint(&checkpoint, &model, &optimizer)?;
+	let restored = ResNet::new(&runtime, 0x7E58)?;
+	let mut restored_optimizer = oa::ml::AdamW::new(restored.all_parameters()?, lr)?;
+	oa::ml::load_checkpoint_on(&runtime, &checkpoint, &restored, &mut restored_optimizer)?;
+	restored.eval();
+	assert_eq!(restored_optimizer.step_count(), optimizer.step_count());
+	assert_eq!(restored.forward(&images)?.read_f32()?, evaluation_logits);
+
+	println!("\nEvaluation (running-statistics BatchNorm):");
 	println!(
 		"  random-loss baseline ln({NUM_CLASSES}) = {:.4}",
 		(NUM_CLASSES as f64).ln()
 	);
 	println!("  loss: evaluation {evaluation_loss:.6} · last training {final_training_loss:.6}");
 	println!("  image accuracy: {:.1}%", evaluation_accuracy * 100.0);
+	println!("  first image logits match in isolation and in the evaluation batch");
+	println!("  checkpoint reload reproduces all {EVAL_IMAGES} predictions exactly");
 	println!("  steps: {steps} · batch: {batch} · lr: {lr}");
 	if let Some(diagnostics) = program_diagnostics {
 		println!(

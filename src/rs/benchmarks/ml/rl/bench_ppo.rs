@@ -79,6 +79,7 @@ fn collect(
 	}
 	if environment.execution().submission_count() == 0
 		&& !environment.execution().has_active_recording()
+		&& !environment.holds_committed_state()
 	{
 		environment.reset(TRAINING_SEED)?;
 	}

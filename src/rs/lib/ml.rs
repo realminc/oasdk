@@ -4,3 +4,4 @@ pub mod alm;
 pub mod audio;
 pub mod nlp;
 pub mod rl;
+pub mod scan;

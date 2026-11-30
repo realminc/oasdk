@@ -4,7 +4,7 @@ use oa::ml::{
 	AdamW, CategoricalActorCritic, CategoricalActorCriticConfig, Module,
 	environment::Environment,
 	evaluation::{PolicyEvaluationConfig, PolicyEvaluationMetrics, evaluate_categorical},
-	training::{PpoTrainer, PpoTrainerConfig, RolloutTrainingPhase},
+	training::{PpoTrainer, PpoTrainerConfig},
 };
 use oasdk::ml::rl::{CartPole, CartPoleConfig};
 
@@ -43,45 +43,6 @@ fn evaluate(
 	)?;
 	environment.close()?;
 	Ok(result)
-}
-
-fn collect(environment: &mut CartPole<'_>, trainer: &mut PpoTrainer<'_, '_>) -> oa::Result<()> {
-	if environment.execution().submission_count() == 0
-		&& !environment.execution().has_active_recording()
-	{
-		environment.reset(TRAINING_SEED)?;
-	}
-	environment.begin()?;
-	trainer.begin_collection()?;
-	let recorded = (|| {
-		for _ in 0..HORIZON {
-			let policy = trainer.act(environment.observation())?;
-			let transition = environment.step(&policy.action)?;
-			trainer.observe(
-				transition.observation(),
-				transition.next_observation(),
-				transition.reward(),
-				transition.terminated(),
-				transition.truncated(),
-				&policy,
-			)?;
-			environment.reset_completed()?;
-		}
-		trainer.end_collection()
-	})();
-	if let Err(error) = recorded {
-		let _ = environment.cancel();
-		let _ = trainer.abort_collection();
-		return Err(error);
-	}
-	let event = match environment.submit() {
-		Ok(event) => event,
-		Err(error) => {
-			let _ = trainer.abort_collection();
-			return Err(error);
-		}
-	};
-	environment.wait(&event)
 }
 
 fn main() -> oa::Result<()> {
@@ -141,22 +102,32 @@ fn main() -> oa::Result<()> {
 				..PpoTrainerConfig::default()
 			},
 		)?;
-		let mut last_printed = 0;
-		while !trainer.is_done() {
-			if trainer.needs_collection() {
-				collect(&mut environment, &mut trainer)?;
-			}
-			trainer.update()?;
-			let metrics = trainer.metrics();
-			if trainer.phase() != RolloutTrainingPhase::Update
-				&& metrics.rollout != last_printed
-				&& metrics.rollout % 10 == 0
-			{
-				last_printed = metrics.rollout;
-				println!(
-					"  rollout {}/{} · loss {:.5}",
-					metrics.rollout, ROLLOUTS, metrics.total_loss
-				);
+		let report = oa::ml::training::drive_categorical_ppo(
+			&mut trainer,
+			&model,
+			&mut environment,
+			|| {
+				CartPole::new(
+					&runtime,
+					CartPoleConfig {
+						environments: ENVIRONMENTS,
+						max_episode_steps: 500,
+						seed: EVALUATION_SEED,
+						..CartPoleConfig::default()
+					},
+				)
+			},
+			&oa::ml::training::PpoDriverConfig {
+				evaluation_interval: 0,
+				evaluation_horizon: EVALUATION_HORIZON,
+				training_seed: TRAINING_SEED,
+				evaluation_seed: EVALUATION_SEED,
+			},
+		)?;
+		for (index, loss) in report.rollout_losses.iter().enumerate() {
+			let rollout = index as u64 + 1;
+			if rollout.is_multiple_of(10) {
+				println!("  rollout {}/{} · loss {:.5}", rollout, ROLLOUTS, loss);
 			}
 		}
 		trainer.finish()?

@@ -12,7 +12,7 @@ through `oa.ml` autograd. Mirrors the
 
 - Character tokenization and a deterministic dense sampler
 - `Embedding` → `RNN` → `Linear` model composition
-- Training with `oa.ml.ItTraining`, `GradientTape`, and `AdamW`
+- Training with `oa.ml.Training`, `GradientTape`, and `AdamW`
 - Whole-program capture: one recorded step replayed 299 times
 - Checkpoint save/reload with exact optimizer and generation state
 - Rendering the training curve through `oa.plot`
@@ -51,7 +51,7 @@ device `Matrix` values; `model.forward(input)` returns logits for all
 
 ## The training loop
 
-Each step is a prepare/record pair handed to `ItTraining`, which owns
+Each step is a prepare/record pair handed to `Training`, which owns
 batching, metrics, GPU timing, and the captured-step lifecycle:
 
 ```python
@@ -68,7 +68,7 @@ assert training.step(prepare, record)
 
 The `GradientTape` records the forward graph; `backward` walks it and
 `AdamW` consumes the gradients. Because the step shape never changes,
-`ItTraining` records the program once and replays it — the run summary
+`Training` records the program once and replays it — the run summary
 reports `19 nodes · 1 recording · 299 cache hits`, i.e. the whole
 training loop is one captured GPU program replayed 299 times.
 

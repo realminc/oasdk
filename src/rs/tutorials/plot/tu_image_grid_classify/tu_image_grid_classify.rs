@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use oa::ml::{
-	GradientTape, ItTraining, ItTrainingConfig, LossMetric, Module, ModuleRegistry, ProgressBar,
-	TrainingSummary,
+	GradientTape, LossMetric, Module, ModuleRegistry, ProgressBarCallback, SummaryCallback, Training,
+	TrainingConfig,
 };
 use oa::plot::{Axes, Figure, FigureConfig};
 use oa::ui::Ui;
@@ -204,17 +204,17 @@ fn train_and_predict_grid(
 	let steps_per_epoch = (train_raw.count / BATCH) as u64;
 
 	let mut loss_metric = LossMetric::default();
-	let mut progress = ProgressBar::default();
-	let mut summary = TrainingSummary::default();
-	let mut training = ItTraining::new(
+	let mut progress = ProgressBarCallback::default();
+	let mut summary = SummaryCallback::new();
+	let mut training = Training::new(
 		runtime,
 		&mut optimizer,
-		ItTrainingConfig {
+		TrainingConfig {
 			total_steps: train_steps,
 			steps_per_epoch,
 			batch_size: BATCH as u64,
 			timer_name: "image_grid_classify_step".into(),
-			..ItTrainingConfig::default()
+			..TrainingConfig::default()
 		},
 	)?;
 	training.add_metric(&mut loss_metric);

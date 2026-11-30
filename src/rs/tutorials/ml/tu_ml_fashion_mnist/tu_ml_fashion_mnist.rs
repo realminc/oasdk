@@ -5,13 +5,14 @@ mod plots;
 use std::{fs, path::PathBuf, rc::Rc};
 
 use anyhow::{Context, Result, bail, ensure};
+use oa::data::{DataLoader, DataLoaderConfig};
 use oa::ml::nn::{Flatten, Linear, Relu, Sequential};
 use oa::ml::{
-	AdamW, GradientTape, ItTraining, ItTrainingConfig, Module, ProgressBar, TrainingSummary, loss,
-	metric,
+	AdamW, CheckpointManager, CheckpointManagerConfig, Module, ProgressBarCallback, SummaryCallback,
+	Training, TrainingConfig, TrainingFitOptions, loss,
 };
 use oa::plot::{Figure, LineStyle};
-use oa::{Matrix, Runtime};
+use oa::{DeviceSelection, Matrix, Runtime};
 use oads::image::{FashionMnist, FashionMnistConfig, FashionMnistSplit};
 use serde_json::json;
 
@@ -30,6 +31,7 @@ const CLASSES: [&str; 10] = [
 	"Ankle boot",
 ];
 const BATCH_SIZE: usize = 32;
+const TRAIN_COUNT: usize = 55_000;
 const SEED: u64 = 42;
 type Scores = [f32; CLASSES.len()];
 
@@ -47,12 +49,12 @@ fn load_split(
 	runtime: &Runtime,
 	split: FashionMnistSplit,
 	count: usize,
-) -> Result<(Matrix, Matrix, Vec<usize>)> {
+) -> Result<(Matrix, Vec<usize>)> {
 	let data = FashionMnist::load_on(
 		runtime,
 		&FashionMnistConfig {
 			split,
-			normalize: false,
+			normalize: true,
 			..FashionMnistConfig::default()
 		},
 	)?;
@@ -89,172 +91,94 @@ fn load_split(
 		labels.len(),
 		&labels[..10]
 	);
-	Ok((
-		data.images().reshape([count, PIXELS])?,
-		data.labels().reshape([count, 1])?,
-		labels,
-	))
+	Ok((data.images().reshape([count, PIXELS])?, labels))
 }
 
-struct EpochMetrics {
-	loss: f64,
-	accuracy: f64,
-}
-
-fn fit(
+fn loader(
 	runtime: &Runtime,
-	model: &Sequential,
-	images: &Matrix,
-	labels: &Matrix,
-	optimizer: &mut AdamW,
-	epochs: u32,
-) -> Result<Vec<EpochMetrics>> {
-	let count = images.shape()[0];
-	let steps_per_epoch = (count / BATCH_SIZE) as u64;
-	let total_steps = u64::from(epochs) * steps_per_epoch;
-	let mut progress = ProgressBar::default();
-	let mut summary = TrainingSummary::default();
-	let mut training = ItTraining::new(
+	images: Matrix,
+	labels: &[usize],
+	start: usize,
+	shuffle: bool,
+) -> Result<DataLoader<'static>> {
+	Ok(DataLoader::classification_subset(
 		runtime,
-		optimizer,
-		ItTrainingConfig {
-			total_steps,
-			steps_per_epoch,
-			batch_size: BATCH_SIZE as u64,
-			..ItTrainingConfig::default()
+		images,
+		start,
+		labels.iter().map(|&label| label as u32).collect(),
+		DataLoaderConfig {
+			batch_size: BATCH_SIZE as i32,
+			shuffle,
+			seed: SEED,
+			drop_last: false,
 		},
-	)?;
-	training.add_callback(&mut progress);
-	training.add_callback(&mut summary);
-
-	let mut history = Vec::new();
-	let mut hits = None;
-	for epoch in 1..=epochs {
-		let mut order = (0..count as i64).collect::<Vec<_>>();
-		oa::data::shuffle(&mut order, SEED + u64::from(epoch - 1))?;
-		let mut correct = 0_u32;
-		for rows in order.chunks(BATCH_SIZE) {
-			let rows = rows.iter().map(|&row| row as u32).collect::<Vec<_>>();
-			let admitted = training.step(
-				|| Matrix::new_from_slice_on(runtime, [BATCH_SIZE], &rows),
-				|indices| {
-					let batch = images
-						.gather(&indices)?
-						.div_scalar(255.0)?
-						.reshape([BATCH_SIZE, SIDE, SIDE])?;
-					let targets = labels
-						.gather(&indices)?
-						.reshape([BATCH_SIZE])?
-						.cast_f32_i32()?;
-					let tape = GradientTape::new();
-					let logits = model.forward(&batch)?;
-					let loss = loss::cross_entropy(&logits, &targets)?;
-					tape.backward(&loss)?;
-					// Retain the captured counter for observation after each replay.
-					hits = Some(logits.categorical_accuracy_count(&targets)?);
-					Ok(loss)
-				},
-			)?;
-			ensure!(admitted, "training stopped before the epoch finished");
-			correct += hits
-				.as_ref()
-				.context("missing training accuracy counter")?
-				.read::<u32>()?[0];
-		}
-		let loss = training.snapshot().epoch_mean_loss();
-		let accuracy = f64::from(correct) / count as f64;
-		ensure!(loss.is_finite(), "nonfinite training loss at epoch {epoch}");
-		history.push(EpochMetrics { loss, accuracy });
-		println!(
-			"  mean loss: {loss:.5} · accuracy: {:.2}%",
-			100.0 * accuracy
-		);
-	}
-	let diagnostics = training
-		.training_program()
-		.map(|program| program.diagnostics());
-	let fallbacks = training.program_capture_fallback_count();
-	let result = training.finish()?;
-	let diagnostics = diagnostics.context("training capture did not produce a compiled step")?;
-	ensure!(
-		diagnostics.command_cache_hit_count() > 0 && fallbacks == 0,
-		"expected cached training replay, observed {fallbacks} capture fallbacks"
-	);
-	ensure!(
-		result.step_count() == total_steps && u64::from(optimizer.step_count()) == total_steps,
-		"AdamW update count disagrees with the training schedule"
-	);
-	println!(
-		"Compiled step: {} nodes · {} cache hits",
-		diagnostics.node_count(),
-		diagnostics.command_cache_hit_count()
-	);
-	Ok(history)
+	)?)
 }
 
 fn evaluate(
-	runtime: &Runtime,
 	model: &Sequential,
-	images: &Matrix,
+	batches: &mut DataLoader<'_>,
 	labels: &[usize],
 ) -> Result<(f64, f64, Vec<Scores>)> {
-	let count = labels.len();
-	let mut probabilities = Vec::with_capacity(count);
-	let (mut loss_sum, mut correct) = (0.0, 0_u32);
-	for (batch, rows) in labels.chunks(BATCH_SIZE).enumerate() {
-		let start = batch * BATCH_SIZE;
-		let end = start + rows.len();
-		let target_values = rows.iter().map(|&row| row as u32).collect::<Vec<_>>();
-		let targets = Matrix::new_from_slice_on(runtime, [rows.len()], &target_values)?;
-		let input = images
-			.slice(0, start as i64, end as i64)?
-			.div_scalar(255.0)?
-			.reshape([rows.len(), SIDE, SIDE])?;
-		let logits = model.forward(&input)?;
-		let loss = loss::cross_entropy(&logits, &targets)?;
-		let hits = logits.categorical_accuracy_count(&targets)?;
-		let scores = logits.softmax(-1)?.read_f32()?;
-		ensure!(
-			scores.len() == rows.len() * CLASSES.len(),
-			"unexpected softmax shape"
-		);
-		for row in scores.as_chunks::<{ CLASSES.len() }>().0 {
-			ensure!(
-				row.iter().all(|value| (0.0..=1.0).contains(value))
-					&& (row.iter().sum::<f32>() - 1.0).abs() <= 2e-5,
-				"softmax did not return a normalized distribution",
-			);
-			probabilities.push(*row);
-		}
-		loss_sum += rows.len() as f64 * f64::from(metric::scalar_loss(&loss)?);
-		correct += hits.read::<u32>()?[0];
-	}
-	let (mut host_correct, mut host_loss) = (0, 0.0);
-	for (row, &label) in probabilities.iter().zip(labels) {
-		host_correct += usize::from(argmax(row) == label);
-		host_loss -= f64::from(row[label]).ln();
-	}
+	let _mode = model.scoped_eval();
+	let mut probabilities = Vec::with_capacity(labels.len());
+	let result = Training::evaluate_prediction_batches(
+		batches,
+		|batch| {
+			let logits = model.forward(batch)?;
+			let scores = logits.softmax(-1)?.read_f32()?;
+			for row in scores.as_chunks::<{ CLASSES.len() }>().0 {
+				if !row.iter().all(|value| (0.0..=1.0).contains(value))
+					|| (row.iter().sum::<f32>() - 1.0).abs() > 2e-5
+				{
+					return Err(oa::Error::invalid_argument(
+						"softmax did not return a normalized distribution",
+					));
+				}
+				probabilities.push(*row);
+			}
+			Ok(logits)
+		},
+		loss::cross_entropy,
+		true,
+	)?;
+	let host_correct = probabilities
+		.iter()
+		.zip(labels)
+		.filter(|(row, label)| argmax(row) == **label)
+		.count();
+	let host_loss = -probabilities
+		.iter()
+		.zip(labels)
+		.map(|(row, &label)| f64::from(row[label]).ln())
+		.sum::<f64>()
+		/ labels.len() as f64;
 	ensure!(
-		host_correct == correct as usize && ((host_loss - loss_sum) / count as f64).abs() <= 2e-5,
+		result.summary.samples == labels.len() as u64
+			&& probabilities.len() == labels.len()
+			&& result.correct == Some(host_correct as u64)
+			&& (host_loss - result.summary.loss).abs() <= 2e-5,
 		"device metrics disagree with host metrics from the probability rows",
 	);
 	Ok((
-		loss_sum / count as f64,
-		f64::from(correct) / count as f64,
+		result.summary.loss,
+		result.accuracy().context("missing test accuracy")?,
 		probabilities,
 	))
 }
 
 fn main() -> Result<()> {
-	let mut epochs = 10_u32;
+	let mut epochs = 10_u64;
+	let mut device = None;
 	let mut output = PathBuf::from("var/tutorials/fashion_mnist/rust");
 	let mut args = std::env::args().skip(1);
 	while let Some(arg) = args.next() {
 		match arg.as_str() {
 			"--epochs" => epochs = args.next().context("missing --epochs value")?.parse()?,
+			"--device" => device = Some(args.next().context("missing --device index")?.parse()?),
 			"--output" => output = args.next().context("missing --output path")?.into(),
 			"--help" | "-h" => {
-				println!("Usage: tu_ml_fashion_mnist [--epochs N] [--output DIR]");
+				println!("Usage: tu_ml_fashion_mnist [--epochs N] [--device INDEX] [--output DIR]");
 				return Ok(());
 			}
 			_ => bail!("unknown option {arg}"),
@@ -262,22 +186,31 @@ fn main() -> Result<()> {
 	}
 	ensure!(epochs > 0, "--epochs must be positive");
 	fs::create_dir_all(&output)?;
-	let runtime = Runtime::new()?;
+	let runtime = match device {
+		Some(index) => Runtime::builder()
+			.devices(DeviceSelection::Index(index))
+			.build()?,
+		None => Runtime::new()?,
+	};
 	let save = |figure: Figure, name: &str| -> Result<()> {
 		let path = output.join(format!("{name}.png"));
 		figure.save_to_on(&runtime, path.to_str().context("plot path must be UTF-8")?)?;
 		Ok(())
 	};
 
-	// 1. Inspect both official OADS splits before scaling.
-	let (train, train_labels, train_classes) =
-		load_split(&runtime, FashionMnistSplit::Train, 60_000)?;
-	let (test, _, test_classes) = load_split(&runtime, FashionMnistSplit::Test, 10_000)?;
+	// 1. Load both official OADS splits as normalized floats.
+	let (train, train_classes) = load_split(&runtime, FashionMnistSplit::Train, 60_000)?;
+	let (test, test_classes) = load_split(&runtime, FashionMnistSplit::Test, 10_000)?;
 	ensure!(
 		train_classes[..3] == [9, 0, 0] && test_classes[..2] == [9, 2],
 		"unexpected sample order"
 	);
-	let first = train.slice(0, 0, 1)?.read_f32()?;
+	let first = train
+		.slice(0, 0, 1)?
+		.read_f32()?
+		.into_iter()
+		.map(|value| (value * 255.0).round())
+		.collect::<Vec<_>>();
 	ensure!(
 		first.contains(&0.0) && first.contains(&255.0),
 		"expected the first raw image to span 0 to 255"
@@ -286,8 +219,8 @@ fn main() -> Result<()> {
 	plots::image_plot(raw_plot.ax(0, 0), &first, true);
 	save(raw_plot, "01_raw_image")?;
 
-	// 2. Use the same OA scaling for each batch, then preview the first 25 training images.
-	let preview = train.slice(0, 0, 25)?.div_scalar(255.0)?.read_f32()?;
+	// 2. Reconstruct the raw pixel preview and compare it with its normalized values.
+	let preview = train.slice(0, 0, 25)?.read_f32()?;
 	ensure!(
 		first
 			.iter()
@@ -328,37 +261,87 @@ fn main() -> Result<()> {
 	let mut optimizer = AdamW::new_with_hyperparameters(parameters, 0.001, 0.9, 0.999, 1e-7, 0.0)?;
 	println!("Flatten (784) → Linear (128) → ReLU → Linear (10), {parameter_count} parameters");
 
-	// 4. Fit on training logits, then evaluate the complete held-out split.
-	let history = fit(
+	// 4. Select the best validation epoch using only the official training split.
+	let mut train_batches = loader(
 		&runtime,
-		&model,
-		&train,
-		&train_labels,
-		&mut optimizer,
-		epochs,
+		train.clone(),
+		&train_classes[..TRAIN_COUNT],
+		0,
+		true,
 	)?;
+	let mut validation_batches = loader(
+		&runtime,
+		train.clone(),
+		&train_classes[TRAIN_COUNT..],
+		TRAIN_COUNT,
+		false,
+	)?;
+	let mut test_batches = loader(&runtime, test.clone(), &test_classes, 0, false)?;
+	let mut evaluate_validation =
+		|| Training::evaluate_supervised(&model, &mut validation_batches, loss::cross_entropy, true);
+	let mut manager = CheckpointManager::new(
+		&runtime,
+		CheckpointManagerConfig {
+			directory: output.join("checkpoints"),
+			model_name: "fashion_mnist".into(),
+			metric_name: "val_loss".into(),
+			..CheckpointManagerConfig::new()
+		},
+	)?;
+	let mut summary = SummaryCallback::new();
+	let mut progress = ProgressBarCallback::default();
+	let mut training = Training::new(&runtime, &mut optimizer, TrainingConfig::new())?;
+	training.add_callback(&mut progress);
+	training.add_callback(&mut summary);
+	let history = training.fit_with_options(
+		&model,
+		&mut train_batches,
+		epochs,
+		loss::cross_entropy,
+		TrainingFitOptions {
+			categorical_accuracy: true,
+			validation: Some(&mut evaluate_validation),
+			checkpoint: Some((&mut manager, &model)),
+			..TrainingFitOptions::new()
+		},
+	)?;
+	let best_epoch = history
+		.best_epoch
+		.context("missing best validation checkpoint")?;
+	let history_rows = history.epochs.iter().map(|row| -> Result<_> {
+		let validation = row.validation.context("missing validation history")?;
+		let accuracy = row.metrics.iter().find(|(name, _)| name == "accuracy")
+			.context("missing training accuracy")?.1;
+		ensure!(row.samples == TRAIN_COUNT as u64
+			&& validation.summary.samples == (train_classes.len() - TRAIN_COUNT) as u64
+			&& row.loss.is_finite() && validation.summary.loss.is_finite());
+		Ok(json!({"epoch": row.epoch, "loss": row.loss, "accuracy": accuracy,
+			"val_loss": validation.summary.loss, "val_accuracy": validation.accuracy().context("missing validation accuracy")?}))
+	}).collect::<Result<Vec<_>>>()?;
 	let mut plot = plots::figure("Training history", 1, 2, 840, 300);
-	let x = (1..=epochs).map(|epoch| epoch as f32).collect::<Vec<_>>();
-	for (column, title) in ["Loss", "Accuracy"].into_iter().enumerate() {
+	let x = history
+		.epochs
+		.iter()
+		.map(|epoch| epoch.epoch as f32)
+		.collect::<Vec<_>>();
+	for (column, (title, key)) in [("Loss", "loss"), ("Accuracy", "accuracy")]
+		.into_iter()
+		.enumerate()
+	{
 		let axes = plot.ax(0, column as i32);
 		axes.title(title);
 		axes.x_label("Epoch");
-		let y = history
+		let y = history_rows
 			.iter()
-			.map(|row| {
-				if column == 0 {
-					row.loss as f32
-				} else {
-					row.accuracy as f32
-				}
-			})
+			.map(|row| row[key].as_f64().expect("numeric metric") as f32)
 			.collect::<Vec<_>>();
 		axes.plot_xy(&x, &y, LineStyle::default());
 	}
 	save(plot, "03_training_history")?;
-	let (test_loss, test_accuracy, probabilities) = evaluate(&runtime, &model, &test, &test_classes)?;
+	let (test_loss, test_accuracy, probabilities) =
+		evaluate(&model, &mut test_batches, &test_classes)?;
 	println!(
-		"test: loss={test_loss:.5} accuracy={:.2}%",
+		"Best validation epoch {best_epoch} · test loss={test_loss:.5} accuracy={:.2}%",
 		100.0 * test_accuracy
 	);
 
@@ -369,7 +352,7 @@ fn main() -> Result<()> {
 		CLASSES[argmax(&probabilities[0])],
 		CLASSES[test_classes[0]]
 	);
-	let preview = test.slice(0, 0, 15)?.div_scalar(255.0)?.read_f32()?;
+	let preview = test.slice(0, 0, 15)?.read_f32()?;
 	for index in [0, 12] {
 		save(
 			plots::prediction_grid(
@@ -406,10 +389,7 @@ fn main() -> Result<()> {
 		})
 		.max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
 	if let Some((index, _)) = error {
-		let pixels = test
-			.slice(0, index as i64, index as i64 + 1)?
-			.div_scalar(255.0)?
-			.read_f32()?;
+		let pixels = test.slice(0, index as i64, index as i64 + 1)?.read_f32()?;
 		save(
 			plots::prediction_grid(
 				&pixels,
@@ -424,10 +404,7 @@ fn main() -> Result<()> {
 	}
 
 	// 6. Insert an explicit batch axis and predict test image 1 on its own.
-	let image = test
-		.slice(0, 1, 2)?
-		.div_scalar(255.0)?
-		.reshape([SIDE, SIDE])?;
+	let image = test.slice(0, 1, 2)?.reshape([SIDE, SIDE])?;
 	let single = image.reshape([1, SIDE, SIDE])?;
 	let single_scores: Scores = model
 		.forward(&single)?
@@ -454,15 +431,17 @@ fn main() -> Result<()> {
 
 	let results = json!({
 		"class_names": CLASSES, "parameter_count": parameter_count, "batch_size": BATCH_SIZE,
-		"optimizer_steps": optimizer.step_count(), "history": history.iter().enumerate().map(|(index, row)| json!({"epoch": index + 1, "loss": row.loss, "accuracy": row.accuracy})).collect::<Vec<_>>(), "test_loss": test_loss,
+		"optimizer_steps": history.snapshot.step_count(), "restored_steps": optimizer.step_count(),
+		"train_samples": TRAIN_COUNT, "validation_samples": train_classes.len() - TRAIN_COUNT,
+		"best_epoch": best_epoch, "history": history_rows, "test_loss": test_loss,
 		"test_accuracy": test_accuracy, "test_labels": test_classes, "probabilities": probabilities,
 		"single_probabilities": single_scores,
 	});
 	fs::write(output.join("results.json"), serde_json::to_vec(&results)?)?;
 	println!("Wrote plots and results to {}", output.display());
 	if epochs == 10 {
-		let first_loss = history[0].loss;
-		let last_loss = history[9].loss;
+		let first_loss = history.epochs[0].loss;
+		let last_loss = history.epochs[9].loss;
 		ensure!(
 			last_loss < first_loss && test_accuracy >= 0.85 && test_loss < 0.6,
 			"the 10-epoch run missed the Fashion-MNIST convergence gate"

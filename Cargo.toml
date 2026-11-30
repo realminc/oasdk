@@ -1,6 +1,6 @@
 [package]
 name = "oasdk"
-version = "0.19.0"
+version = "0.20.0"
 edition = "2024"
 rust-version = "1.98"
 publish = false
@@ -11,13 +11,13 @@ name = "oasdk"
 path = "src/rs/lib/lib.rs"
 
 [dependencies]
-oa = { package = "oarust", version = "0.18.0" }
+oads = { package = "oadsrust", version = "0.6.0" }
+oa = { package = "oarust", version = "0.19.0" }
 serde_json = "1"
 unicode-normalization = "0.1"
 unicode-general-category = "1"
 
 [dev-dependencies]
-oads = { package = "oadsrust", version = "0.5.0" }
 libc = "0.2"
 anyhow = "1"
 
@@ -219,6 +219,30 @@ path = "src/rs/examples/vision/ex_image.rs"
 [[example]]
 name = "ex_ml_regression"
 path = "src/rs/examples/ml/ex_ml_regression.rs"
+
+[[example]]
+name = "ex_nlp_scan_seq2seq"
+path = "src/rs/examples/ml/ex_nlp_scan_seq2seq.rs"
+
+[[example]]
+name = "ex_rl_cart_pole_seed_set"
+path = "src/rs/examples/ml/ex_rl_cart_pole_seed_set.rs"
+
+[[example]]
+name = "ex_rl_lunar_teacher_comparison"
+path = "src/rs/examples/ml/ex_rl_lunar_teacher_comparison.rs"
+
+[[example]]
+name = "ex_rl_cart_pole_dqn"
+path = "src/rs/examples/ml/ex_rl_cart_pole_dqn.rs"
+
+[[example]]
+name = "ex_ml_resnet_transfer"
+path = "src/rs/examples/ml/ex_ml_resnet_transfer.rs"
+
+[[example]]
+name = "ex_rl_pendulum_sac"
+path = "src/rs/examples/ml/ex_rl_pendulum_sac.rs"
 
 [[example]]
 name = "tu_plot_gallery"

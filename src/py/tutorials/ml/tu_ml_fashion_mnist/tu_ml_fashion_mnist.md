@@ -13,7 +13,7 @@ Mesa 26.3.1.
 From the OASDK root, install OA and OADS into an activated virtual environment.
 
 ```sh
-python -m pip install oapython==0.18.0 oadspython==0.5.0
+python -m pip install oapython==0.19.0 oadspython==0.6.0
 
 python src/py/tutorials/ml/tu_ml_fashion_mnist/tu_ml_fashion_mnist.py
 ```
@@ -24,17 +24,16 @@ Use `--epochs 1` for a shorter run and `--output DIR` to choose a directory.
 ## 1. Load and inspect the images
 
 OADS fetches and caches the four members of the official Fashion-MNIST pack.
-Use `OA_DATA_DIR` to select a shared cache. Load both splits with normalization
-disabled so the first preview shows original 0–255 pixel values. OADS exposes
-images as FP32 `[N, 1, 28, 28]` matrices and labels as FP32 `[N]` matrices
+Use `OA_DATA_DIR` to select a shared cache. OADS decodes pixel intensities into
+normalized FP32 `[N, 1, 28, 28]` matrices and labels as FP32 `[N]` matrices
 holding exact integer IDs. The programs check split sizes, label range, class
 frequencies, and the first few sample labels before training.
 [Fashion-MNIST dataset](https://github.com/zalandoresearch/fashion-mnist)
 
-In the Python example, load a raw split and inspect its two shapes.
+In the Python example, load a normalized split and inspect its two shapes.
 
 ```python
-data = FashionMnist.load(runtime, split="train", normalize=False, progress=False)
+data = FashionMnist.load(runtime, split="train", normalize=True, progress=False)
 print(data.images.shape, data.labels.shape)  # [60000, 1, 28, 28], [60000]
 ```
 
@@ -43,14 +42,12 @@ Sneaker, Bag, and Ankle boot. The first training image is an ankle boot.
 
 ![Raw training image 0 with a pixel intensity colorbar](asset/01_raw_image.jpg)
 
-## 2. Scale the pixels and check the first 25 labels
+## 2. Inspect normalized pixels and labels
 
-Use OA's `div_scalar(255.0)` on each batch from either split to map intensities
-into `[0, 1]`. Scaling in batches bounds the dispatch and avoids making a second
-full device copy of the training set. The raw FP32 training split requires a
-single storage buffer of about 180 MiB. The two programs compare the first
-normalized image against its raw pixels and display the first 25 images with
-their class names.
+The source pixels are 8-bit values. Convert the first normalized preview
+back to the nearest 0–255 integer for the colorbar and check the conversion
+against the normalized image. The tutorial displays the first 25 normalized
+training images with their class names.
 
 ![Five by five grid of normalized training images and class labels](asset/02_training_images.jpg)
 
@@ -78,66 +75,37 @@ self.relu = oa.ml.nn.Relu()
 self.output = oa.ml.nn.Linear(128, len(CLASSES), seed=SEED + 1, runtime=runtime)
 ```
 
-## 4. Train and evaluate
+## 4. Train, validate and select a checkpoint
 
-Shuffle all 60,000 training rows per epoch with OA's seeded data shuffle.
-`ItTraining` runs the first step eagerly, captures the next step, and replays
-the compiled command for subsequent batches. The preparation callback
-uploads 32 fresh row indices. The recorded step gathers and scales those
-images, converts the targets, and records forward, cross-entropy, and
-backward. The iterator applies the optimizer update and waits for completion.
+Use the first 55,000 rows of the official training split to fit the model
+and reserve its last 5,000 rows for validation. The official 10,000-row test
+split is evaluated after the best epoch has been selected.
+
+The classification loaders share the dense training matrix. Each loader
+selects its own row range, then shuffles or reads those rows with the same
+epoch seed in Rust and Python. Each batch uses one device gather and a vector
+of U32 class indices. At batch size 32, the
+training, validation, and test tails contain 24, 8, and 16 rows respectively.
 
 ```python
-training.add_callback(oa.ml.ProgressBar())
-training.add_callback(oa.ml.TrainingSummary())
-# record gathers the batch and returns the scalar loss after backward.
-training.step(lambda: oa.Matrix.new_from_u32([32], rows, runtime), record)
+run = training.fit(
+    model, train_batches, oa.ml.loss.cross_entropy, epochs=args.epochs,
+    categorical_accuracy=True, validation=validation, checkpoint=manager,
+)
 ```
 
-The progress bar shows epoch, batch, throughput, and latest batch loss.
-The programs print mean loss and accuracy at each epoch boundary. They
-retain the correct-count Matrix produced during capture and read it after
-each replay. Both programs check that capture succeeded and the compiled
-command was reused. They report wall throughput with device timing disabled
-to use the untimed command cache.
+The managed trainer records forward, backward, and the optimizer update.
+Training history contains sample-weighted mean loss, categorical accuracy, and
+the validation result for each complete epoch. Accuracy sums exact device
+counts and reads them in groups. The checkpoint manager saves improvements in
+validation loss and restores the best model and optimizer state before test
+evaluation. Test loss remains sample-weighted across partial batches.
 
-Excerpt from the Python run with OA 0.18.0 on Intel Iris Xe.
+Ten epochs produce 17,190 updates. The tutorial checks that training loss
+falls, test accuracy reaches 85%, and test loss is below 0.6. The training
+curve below is from the earlier OA 0.18.0 run on all 60,000 training rows.
 
-```text
-epoch 1/10
-  1875/1875 |██████████| 2.44s · 1.30 ms/step · 24.58K sample/s · loss: 0.4636
-  mean loss: 0.49945 · accuracy: 82.39%
-
-…
-
-epoch 10/10
-  1875/1875 |██████████| 2.38s · 1.27 ms/step · 25.18K sample/s · loss: 0.1392
-  mean loss: 0.24148 · accuracy: 91.05%
-
-Summary:
-  loss: initial 2.432920 · final 0.139209 · mean 0.312254
-  Wall: 1.31 ms/step · 24.38K sample/s
-  run: 24.62s · 18750 steps · batch 32
-Compiled step: 15 nodes · 18,749 cache hits
-test: loss=0.35385 accuracy=87.90%
-```
-
-Ten epochs produce 18,750 updates. After training, process all 10,000 held-out
-images, including the last 16-image batch, and report held-out loss and
-accuracy. The ten-epoch run checks that training loss falls, test accuracy
-reaches 85%, and test loss falls below 0.6.
-
-| Run | Epoch 10 loss | Epoch 10 accuracy | Test loss | Test accuracy |
-| --- | ---: | ---: | ---: | ---: |
-| OA Rust and Python, Intel Iris Xe | 0.24148 | 91.05% | 0.35385 | 87.90% |
-| TensorFlow tutorial, published run | 0.2336 | 91.37% | 0.3472 | 87.89% |
-
-OA uses its own seeded draws and batch permutation and applies Adam epsilon
-to the bias-corrected second moment. Keras uses epsilon with the uncorrected
-second moment, so the same numeric settings can give different per-step
-updates. [Keras Adam implementation](https://github.com/keras-team/keras/blob/master/keras/src/optimizers/adam.py)
-
-![OA training loss falls and training accuracy rises over ten epochs](asset/03_training_history.jpg)
+![A prior OA run shows training loss falling and accuracy rising](asset/03_training_history.jpg)
 
 ## 5. Inspect predictions
 
@@ -173,7 +141,7 @@ The result must agree with row 1 from the full test prediction. The
 single-image chart spells out all ten class names.
 
 ```python
-image = test.slice(0, 1, 2).div_scalar(255.0).reshape([28, 28])
+image = test.slice(0, 1, 2).reshape([28, 28])
 single = image.reshape([1, 28, 28])
 single_scores = model.forward(single).softmax(-1).read_f32()
 ```
@@ -193,19 +161,17 @@ single_scores = model.forward(single).softmax(-1).read_f32()
 | `05_confident_error.png` | Highest-confidence error in the test split, if any |
 | `06_single_image.png` | Class-labeled probability chart for the one-image batch |
 
-Each `results.json` contains training history, test loss and accuracy, true
-test labels, all 100,000 test probabilities, and the single-image result.
+Each `results.json` contains training and validation history, the selected
+epoch, test loss and accuracy, labels, and the probability rows.
 Compare matching runs on the same device:
 
 ```sh
 python src/py/tutorials/ml/tu_ml_fashion_mnist/compare_runs.py
 ```
 
-The comparison checks update counts, epoch and test metrics, every test
-prediction and probability, and the single-image probability vector. The
-recorded Rust and Python runs agreed on all 100,000 probabilities with a
-maximum absolute difference of zero. Both reused the compiled command 18,749
-times and matched the earlier eager Adam run on all test probabilities.
+The comparison checks split sizes, optimizer update counts, the selected
+epoch, validation and test metrics, every test prediction, and the single-image
+probability vector. Compare matching runs with the same epoch count and device.
 
 ## Attribution
 

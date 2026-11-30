@@ -25,7 +25,7 @@ Every entry runs the identical workload, defined once in `oa.ml.nlp`
 | Self-test | loss regime, accuracy floor, exact reference generation |
 
 The loop is one prepare/record pair per step driven by
-`oa.ml.ItTraining`, with `GradientTape` → `backward` → `AdamW` inside
+`oa.ml.Training`, with `GradientTape` → `backward` → `AdamW` inside
 the record closure. Because the step shape never changes, each run is a
 single captured GPU program replayed 299 times — the run's own
 diagnostics line reports it (`19 nodes · 1 recording · 299 cache hits`

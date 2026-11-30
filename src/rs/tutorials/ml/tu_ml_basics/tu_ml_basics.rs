@@ -1,114 +1,60 @@
-//! Fit a one-layer regression model with OA autograd and the ItTraining iterator.
+//! Fit and evaluate a linear regression model with the managed training API.
 
-use anyhow::{Context, Result, ensure};
-use oa::ml::nn::Linear;
-use oa::ml::{
-	AdamW, GradientTape, ItTraining, ItTrainingConfig, Module, ProgressBar, TrainingSummary, loss,
-	metric,
-};
-use oa::{Matrix, Runtime};
+use anyhow::{Result, ensure};
+use oa::data::{DataLoader, DataLoaderConfig, MatrixDataset};
+use oa::ml::{AdamW, Module, SummaryCallback, Training, TrainingConfig, loss, nn::Linear};
+use oa::{DeviceSelection, Matrix, Runtime};
 
 const SAMPLES: usize = 5;
-const EPOCHS: u64 = 5;
-const STEPS_PER_EPOCH: u64 = 16;
-const STEPS: u64 = EPOCHS * STEPS_PER_EPOCH;
+const EPOCHS: u64 = 50;
+const BATCH_SIZE: i32 = 2;
 
 fn main() -> Result<()> {
-	let runtime = Runtime::current()?;
-	let x = Matrix::new_from_slice([SAMPLES, 1], &[-2.0, -1.0, 0.0, 1.0, 2.0])?;
-	let target = Matrix::new_from_slice([SAMPLES, 1], &[-3.0, -1.0, 1.0, 3.0, 5.0])?;
-
-	let model = Linear::new_with_seed(1, 1, 0)?;
-	let parameters = model.all_parameters()?;
-	ensure!(
-		parameters.len() == 2,
-		"expected one weight and one bias parameter"
-	);
-	let mut optimizer = AdamW::new_with_hyperparameters(parameters, 0.05, 0.9, 0.999, 1e-7, 0.0)?;
-
-	let initial_loss = f64::from(metric::scalar_loss(&loss::mse(
-		&model.forward(&x)?,
-		&target,
-	)?)?);
-
-	let mut progress = ProgressBar::default();
-	let mut summary = TrainingSummary::default();
-	let mut training = ItTraining::new(
-		&runtime,
-		&mut optimizer,
-		ItTrainingConfig {
-			total_steps: STEPS,
-			steps_per_epoch: STEPS_PER_EPOCH,
-			batch_size: SAMPLES as u64,
-			..ItTrainingConfig::default()
+	let mut args = std::env::args().skip(1);
+	let runtime = match (args.next().as_deref(), args.next(), args.next()) {
+		(None, None, None) => Runtime::current()?,
+		(Some("--device"), Some(index), None) => Runtime::builder()
+			.devices(DeviceSelection::Index(index.parse()?))
+			.build()?,
+		_ => anyhow::bail!("usage: tu_ml_basics [--device INDEX]"),
+	};
+	let x = Matrix::new_from_slice_on(&runtime, [SAMPLES, 1], &[-2.0, -1.0, 0.0, 1.0, 2.0])?;
+	let y = Matrix::new_from_slice_on(&runtime, [SAMPLES], &[-3.0, -1.0, 1.0, 3.0, 5.0])?;
+	let dataset = MatrixDataset::new(x, y)?;
+	let mut loader = DataLoader::new(
+		&dataset,
+		DataLoaderConfig {
+			batch_size: BATCH_SIZE,
+			shuffle: false,
+			..Default::default()
 		},
 	)?;
-	training.add_callback(&mut progress);
+
+	let model = Linear::new_with_seed_on(&runtime, 1, 1, 0)?;
+	let mut optimizer =
+		AdamW::new_with_hyperparameters(model.all_parameters()?, 0.05, 0.9, 0.999, 1e-7, 0.0)?;
+	let initial = Training::evaluate(&model, &mut loader, loss::mse)?;
+
+	let mut summary = SummaryCallback::new();
+	let mut training = Training::new(&runtime, &mut optimizer, TrainingConfig::new())?;
 	training.add_callback(&mut summary);
+	let history = training.fit(&model, &mut loader, EPOCHS, loss::mse)?;
+	let evaluation = Training::evaluate(&model, &mut loader, loss::mse)?;
 
-	let rows = (0..SAMPLES as u32).collect::<Vec<_>>();
-	for epoch in 1..=EPOCHS {
-		for _ in 0..STEPS_PER_EPOCH {
-			let admitted = training.step(
-				|| Matrix::new_from_slice([SAMPLES], &rows),
-				|indices| {
-					let batch = x.gather(&indices)?;
-					let targets = target.gather(&indices)?;
-					let tape = GradientTape::new();
-					let prediction = model.forward(&batch)?;
-					let loss = loss::mse(&prediction, &targets)?;
-					tape.backward(&loss)?;
-					Ok(loss)
-				},
-			)?;
-			ensure!(admitted, "training stopped before the schedule finished");
-		}
-		println!(
-			"  epoch {epoch}: mean loss {:.5}",
-			training.snapshot().epoch_mean_loss()
-		);
-	}
-
-	let diagnostics = training
-		.training_program()
-		.map(|program| program.diagnostics());
-	let fallbacks = training.program_capture_fallback_count();
-	let result = training.finish()?;
-	let diagnostics = diagnostics.context("training capture did not produce a compiled step")?;
+	ensure!(history.epochs.len() == EPOCHS as usize);
+	ensure!(history.snapshot.step_count() == 3 * EPOCHS);
+	ensure!(history.snapshot.total_samples() == SAMPLES as u64 * EPOCHS);
+	ensure!(evaluation.samples == SAMPLES as u64);
+	ensure!(evaluation.loss < initial.loss * 0.01);
+	let predictions = model.forward(dataset.x())?.read_f32()?;
 	ensure!(
-		diagnostics.command_cache_hit_count() > 0 && fallbacks == 0,
-		"expected cached training replay, observed {fallbacks} capture fallbacks"
-	);
-	ensure!(
-		result.step_count() == STEPS && u64::from(optimizer.step_count()) == STEPS,
-		"AdamW update count disagrees with the training schedule"
-	);
-	println!(
-		"Compiled step: {} nodes · {} cache hits",
-		diagnostics.node_count(),
-		diagnostics.command_cache_hit_count()
-	);
-
-	let final_loss = f64::from(metric::scalar_loss(&loss::mse(
-		&model.forward(&x)?,
-		&target,
-	)?)?);
-	let values = model.forward(&x)?.read_f32()?;
-
-	ensure!(
-		final_loss < initial_loss * 0.01,
-		"training loss did not fall"
-	);
-	let expected = [-3.0_f32, -1.0, 1.0, 3.0, 5.0];
-	ensure!(
-		values
+		predictions
 			.iter()
-			.zip(expected)
-			.all(|(&a, b)| (a - b).abs() < 0.1),
-		"predictions did not converge to the target line"
+			.zip([-3.0, -1.0, 1.0, 3.0, 5.0])
+			.all(|(&prediction, target)| (prediction - target).abs() < 0.1)
 	);
 
-	println!("loss: {initial_loss:.6} -> {final_loss:.6}");
-	println!("{values:?}");
+	println!("loss: {:.6} -> {:.6}", initial.loss, evaluation.loss);
+	println!("{predictions:?}");
 	Ok(())
 }

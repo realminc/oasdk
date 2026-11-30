@@ -28,6 +28,26 @@ const COMPUTE_SHADERS: &[(&str, &str, u32)] = &[
 		8,
 	),
 	(
+		"src/slang/ml/rl/epsilon_greedy.slang",
+		"ml_epsilon_greedy_f32",
+		2,
+	),
+	(
+		"src/slang/ml/rl/pendulum/reset.slang",
+		"ml_pendulum_reset_f32",
+		5,
+	),
+	(
+		"src/slang/ml/rl/pendulum/reset_cursor.slang",
+		"ml_pendulum_reset_cursor_f32",
+		6,
+	),
+	(
+		"src/slang/ml/rl/pendulum/step.slang",
+		"ml_pendulum_step_f32",
+		9,
+	),
+	(
 		"src/slang/ml/rl/lunar_lander/reset.slang",
 		"ml_lunar_lander_reset_f32",
 		7,

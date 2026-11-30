@@ -965,9 +965,9 @@ dependencies = [
 
 [[package]]
 name = "oadsrust"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "148baca3c9d9cd6277fd9d97e6717fcd9590bfc52a16fcfc689ef4dbb0f312fb"
+checksum = "d4934aa71a8ca186a3927375b46c32fb166739a725bbeeb0d098c31bbc23095c"
 dependencies = [
  "bzip2",
  "flate2",
@@ -978,9 +978,9 @@ dependencies = [
 
 [[package]]
 name = "oarust"
-version = "0.18.0"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "493bc222ad3cdd0b5e03438a783777801b884929225b00a17ab7b10cf293db46"
+checksum = "6abcc3b3ab711ceb036f31b32c627260b42d81d41bb5d0f30e3b8a7779fd4b36"
 dependencies = [
  "bitflags",
  "chrono",
@@ -1007,7 +1007,7 @@ dependencies = [
 
 [[package]]
 name = "oasdk"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -1851,9 +1851,9 @@ dependencies = [
 
 [[package]]
 name = "toml_edit"
-version = "0.25.20+spec-1.1.0"
+version = "0.25.21+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e76360e201d6dbd6583e17795ba71a88f47365a9139c8450a7979c32303b8e73"
+checksum = "88497dab46de5bf343ec66b05c251e48c6213f3e9170c70a70a823f7abe886a4"
 dependencies = [
  "indexmap",
  "toml_datetime",
@@ -2292,9 +2292,9 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zune-core"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d56377fd46368984a170bc5aac5567e52ca5da874caa60bea39fcbca78fb658b"
+checksum = "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18"
 
 [[package]]
 name = "zune-jpeg"
