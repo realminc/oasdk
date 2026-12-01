@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://dev.realm.software/oa/reference/sdk">
+  <a href="https://realminc.github.io/developer/oa/reference/sdk">
     <img src="asset/image/coverMl.jpg" width="100%" alt="OA SDK machine learning cover">
   </a>
 </p>
@@ -88,7 +88,7 @@ python src/py/tutorials/ml/tu_ml_basics/tu_ml_basics.py
 ```
 
 <p align="center">
-  <a href="https://realm.software/">
+  <a href="https://realminc.github.io/landing/">
     <img src="asset/docs/readme/realmIdentityAscii.gif" width="100%" alt="Realm animated ASCII identity">
   </a>
 </p>
