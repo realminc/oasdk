@@ -4,6 +4,7 @@ use oa::{Error, Result};
 
 mod environment;
 mod physics;
+mod render;
 mod terrain;
 mod training;
 mod vector;
@@ -14,6 +15,10 @@ pub use environment::{
 pub use physics::{
 	LunarContactDiagnostics, LunarLander3dConfig, LunarLander3dState, LunarPhysicsResult,
 	LunarSupportSphere, integrate, observe, potential, support_world_center,
+};
+pub use render::{
+	LunarControllerMode, LunarLander3dLiveSource, LunarLander3dRenderConfig,
+	LunarLander3dRenderSession, action_label, end_reason_label,
 };
 pub use terrain::{LunarTerrain, LunarTerrainConfig, LunarTerrainSample, LunarTerrainTriangle};
 pub use training::{

@@ -12,6 +12,7 @@ mod alm_training;
 
 #[path = "sdk/ml/test_cart_pole.rs"]
 mod cart_pole;
+
 #[path = "sdk/ml/test_pendulum.rs"]
 mod pendulum;
 
@@ -20,6 +21,9 @@ mod fp16_training;
 
 #[path = "sdk/ml/test_lunar_lander.rs"]
 mod lunar_lander;
+
+#[path = "sdk/ml/test_lunar_lander_2d.rs"]
+mod lunar_lander_2d;
 
 #[path = "sdk/ml/test_nlp.rs"]
 mod nlp;

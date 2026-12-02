@@ -59,12 +59,11 @@ fn shuffled(count: usize, seed: u64) -> Result<Vec<usize>> {
 	Ok(order.into_iter().map(|index| index as usize).collect())
 }
 
-fn waveforms(dataset: &MiniSpeechCommands, rows: &[usize]) -> Result<Vec<f32>> {
+fn waveforms(samples: &Matrix, rows: &[usize]) -> Result<Vec<f32>> {
 	let indices = rows.iter().map(|&index| index as u32).collect::<Vec<_>>();
 	let indices = Matrix::new_from_slice([indices.len()], &indices)?;
 	Ok(
-		dataset
-			.samples()
+		samples
 			.reshape([8000, SAMPLES])?
 			.gather(&indices)?
 			.read_f32()?,
@@ -104,7 +103,7 @@ fn resize(magnitude: Matrix) -> Result<Matrix> {
 }
 
 fn extract(
-	dataset: &MiniSpeechCommands,
+	samples: &Matrix,
 	indices: &[usize],
 	runtime: &Runtime,
 	fit: bool,
@@ -112,7 +111,7 @@ fn extract(
 	let mut features = Vec::with_capacity(indices.len() * SIDE * SIDE);
 	let (mut sum, mut squared) = (0.0, 0.0);
 	for rows in indices.chunks(CHUNK) {
-		let magnitude = spectrogram(&waveforms(dataset, rows)?, runtime)?;
+		let magnitude = spectrogram(&waveforms(samples, rows)?, runtime)?;
 		if fit {
 			for value in magnitude.read_f32()? {
 				let value = f64::from(value);
@@ -346,17 +345,20 @@ fn main() -> Result<()> {
 		PathBuf::from,
 	);
 	std::fs::create_dir_all(&output)?;
-	let dataset = MiniSpeechCommands::load_on(&runtime, &MiniSpeechCommandsConfig::default())?;
+	let dataset = MiniSpeechCommands::decode(&MiniSpeechCommandsConfig::default())?;
+	let samples = dataset.matrix("samples")?;
 	ensure!(
-		dataset.samples().shape() == [8000, 1, SAMPLES],
+		samples.shape == [8000, 1, SAMPLES],
 		"unexpected OADS pack dimensions"
 	);
+	let samples = Matrix::new_from_f32_on(&runtime, [8000, 1, SAMPLES], &samples.values)?;
 	let labels = dataset
-		.labels()
-		.read_f32()?
-		.into_iter()
-		.map(|value| value as u32)
+		.matrix("labels")?
+		.values
+		.iter()
+		.map(|&value| value as u32)
 		.collect::<Vec<_>>();
+	drop(dataset);
 	ensure!(
 		(0..COMMANDS.len() as u32)
 			.all(|label| labels.iter().filter(|&&value| value == label).count() == 1000),
@@ -366,7 +368,7 @@ fn main() -> Result<()> {
 	let (train_idx, held_out) = order.split_at(6400);
 	let (val_idx, test_idx) = held_out.split_at(800);
 	println!("Split: 6400 train · 800 validation · 800 test");
-	let clips = waveforms(&dataset, &train_idx[..9])?;
+	let clips = waveforms(&samples, &train_idx[..9])?;
 	let preview = json!({
 		"commands": COMMANDS, "labels": train_idx[..9].iter().map(|&i| labels[i]).collect::<Vec<_>>(),
 		"spectrograms": spectrogram(&clips, &runtime)?.read_f32()?, "waveforms": clips,
@@ -375,9 +377,9 @@ fn main() -> Result<()> {
 	if std::env::args().any(|value| value == "--preview-only") {
 		return Ok(());
 	}
-	let (mut train_features_host, mean, inv_std) = extract(&dataset, train_idx, &runtime, true)?;
-	let (mut val_features, _, _) = extract(&dataset, val_idx, &runtime, false)?;
-	let (mut test_features, _, _) = extract(&dataset, test_idx, &runtime, false)?;
+	let (mut train_features_host, mean, inv_std) = extract(&samples, train_idx, &runtime, true)?;
+	let (mut val_features, _, _) = extract(&samples, val_idx, &runtime, false)?;
+	let (mut test_features, _, _) = extract(&samples, test_idx, &runtime, false)?;
 	for split in [
 		&mut train_features_host,
 		&mut val_features,
@@ -417,8 +419,8 @@ fn main() -> Result<()> {
 		.copied()
 		.find(|&index| COMMANDS[labels[index] as usize] == "no")
 		.context("missing test clip for no")?;
-	let waveform = waveforms(&dataset, &[no_index])?;
-	drop(dataset);
+	let waveform = waveforms(&samples, &[no_index])?;
+	drop(samples);
 	let source_label = wav.is_none().then_some("no");
 	let path = match wav {
 		Some(path) => path,

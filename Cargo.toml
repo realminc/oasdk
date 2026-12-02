@@ -1,6 +1,6 @@
 [package]
 name = "oasdk"
-version = "0.20.0"
+version = "0.21.0"
 edition = "2024"
 rust-version = "1.98"
 publish = false
@@ -12,7 +12,7 @@ path = "src/rs/lib/lib.rs"
 
 [dependencies]
 oads = { package = "oadsrust", version = "0.6.0" }
-oa = { package = "oarust", version = "0.19.0" }
+oa = { package = "oarust", version = "0.20.0" }
 serde_json = "1"
 unicode-normalization = "0.1"
 unicode-general-category = "1"
@@ -182,15 +182,11 @@ path = "src/rs/tutorials/ml/tu_ml_audio_commands/tu_ml_audio_commands.rs"
 
 [[example]]
 name = "tu_rl_cart_pole_ppo"
-path = "src/rs/tutorials/ml/rl/tu_rl_cart_pole_ppo/tu_rl_cart_pole_ppo.rs"
-
-[[example]]
-name = "tu_rl_cart_pole_rollout"
-path = "src/rs/tutorials/ml/rl/tu_rl_cart_pole_rollout/tu_rl_cart_pole_rollout.rs"
+path = "src/rs/tutorials/ml/tu_rl_cart_pole_ppo/tu_rl_cart_pole_ppo.rs"
 
 [[example]]
 name = "tu_rl_lunar_lander_ppo"
-path = "src/rs/tutorials/ml/rl/tu_rl_lunar_lander_ppo/tu_rl_lunar_lander_ppo.rs"
+path = "src/rs/tutorials/ml/tu_rl_lunar_lander_ppo/tu_rl_lunar_lander_ppo.rs"
 
 [[example]]
 name = "ml_alm_train"

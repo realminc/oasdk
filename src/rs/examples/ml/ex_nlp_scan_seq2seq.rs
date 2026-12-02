@@ -74,11 +74,13 @@ fn main() -> oa::Result<()> {
 	let train_decoded = oads::Scan::decode(&oads::ScanConfig {
 		split: oads::ScanSplit::Train,
 		cache_dir: None,
-	})?;
+	})
+	.map_err(|error| oa::Error::data_loss(error.to_string()))?;
 	let test_decoded = oads::Scan::decode(&oads::ScanConfig {
 		split: oads::ScanSplit::Test,
 		cache_dir: None,
-	})?;
+	})
+	.map_err(|error| oa::Error::data_loss(error.to_string()))?;
 	let (train_commands, train_actions) = decode_examples(&train_decoded)?;
 	let (test_commands, test_actions) = decode_examples(&test_decoded)?;
 	let source_vocab = Vocab::build(&train_commands, 1); // 0 = PAD

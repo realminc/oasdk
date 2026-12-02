@@ -50,30 +50,30 @@ fn load_split(
 	split: FashionMnistSplit,
 	count: usize,
 ) -> Result<(Matrix, Vec<usize>)> {
-	let data = FashionMnist::load_on(
-		runtime,
-		&FashionMnistConfig {
-			split,
-			normalize: true,
-			..FashionMnistConfig::default()
-		},
-	)?;
+	let data = FashionMnist::decode(&FashionMnistConfig {
+		split,
+		normalize: true,
+		..FashionMnistConfig::default()
+	})?;
+	let images = data.matrix("images")?;
+	let raw_labels = data.matrix("labels")?;
 	ensure!(
-		data.images().shape() == [count, 1, SIDE, SIDE],
+		images.shape == [count, 1, SIDE, SIDE],
 		"unexpected {split:?} image shape"
 	);
 	ensure!(
-		data.labels().shape() == [count],
+		raw_labels.shape == [count],
 		"unexpected {split:?} label shape"
 	);
-	let raw_labels = data.labels().read_f32()?;
 	ensure!(
 		raw_labels
+			.values
 			.iter()
 			.all(|&value| (0.0..CLASSES.len() as f32).contains(&value) && value.fract() == 0.0),
 		"invalid class index in {split:?}",
 	);
 	let labels = raw_labels
+		.values
 		.iter()
 		.map(|&value| value as usize)
 		.collect::<Vec<_>>();
@@ -87,11 +87,14 @@ fn load_split(
 	);
 	println!(
 		"{split:?}: {:?}, {} labels, {:?}",
-		data.images().shape(),
+		images.shape,
 		labels.len(),
 		&labels[..10]
 	);
-	Ok((data.images().reshape([count, PIXELS])?, labels))
+	Ok((
+		Matrix::new_from_f32_on(runtime, [count, PIXELS], &images.values)?,
+		labels,
+	))
 }
 
 fn loader(

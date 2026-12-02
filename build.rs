@@ -62,6 +62,21 @@ const COMPUTE_SHADERS: &[(&str, &str, u32)] = &[
 		"ml_lunar_lander_step_f32",
 		13,
 	),
+	(
+		"src/slang/ml/rl/lunar_lander/reset_2d.slang",
+		"ml_lunar_lander_2d_reset_f32",
+		6,
+	),
+	(
+		"src/slang/ml/rl/lunar_lander/reset_cursor_2d.slang",
+		"ml_lunar_lander_2d_reset_cursor_f32",
+		7,
+	),
+	(
+		"src/slang/ml/rl/lunar_lander/step_2d.slang",
+		"ml_lunar_lander_2d_step_f32",
+		11,
+	),
 ];
 
 fn main() {

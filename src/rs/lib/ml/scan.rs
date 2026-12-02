@@ -80,8 +80,12 @@ pub struct ScanExample {
 pub type ScanWords = (Vec<Vec<String>>, Vec<Vec<String>>);
 
 pub fn decode_examples(decoded: &oads::core::decode::Decoded) -> Result<ScanWords> {
-	let commands = decoded.matrix("command")?;
-	let actions = decoded.matrix("actions")?;
+	let commands = decoded
+		.matrix("command")
+		.map_err(|error| oa::Error::data_loss(error.to_string()))?;
+	let actions = decoded
+		.matrix("actions")
+		.map_err(|error| oa::Error::data_loss(error.to_string()))?;
 	let rows = commands.shape[0];
 	let command_width = commands.shape.get(1).copied().unwrap_or(0);
 	let action_width = actions.shape.get(1).copied().unwrap_or(0);

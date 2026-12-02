@@ -574,9 +574,9 @@ dependencies = [
 
 [[package]]
 name = "image-webp"
-version = "0.2.4"
+version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "525e9ff3e1a4be2fbea1fdf0e98686a6d98b4d8f937e1bf7402245af1909e8c3"
+checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
 dependencies = [
  "byteorder-lite",
  "quick-error",
@@ -971,7 +971,7 @@ checksum = "d4934aa71a8ca186a3927375b46c32fb166739a725bbeeb0d098c31bbc23095c"
 dependencies = [
  "bzip2",
  "flate2",
- "oarust",
+ "oarust 0.19.0",
  "serde",
  "serde_json",
 ]
@@ -981,6 +981,34 @@ name = "oarust"
 version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6abcc3b3ab711ceb036f31b32c627260b42d81d41bb5d0f30e3b8a7779fd4b36"
+dependencies = [
+ "bitflags",
+ "chrono",
+ "cpal",
+ "getrandom",
+ "image",
+ "libc",
+ "libloading",
+ "memmap2",
+ "ml-dsa",
+ "rtrb",
+ "rustybuzz",
+ "sdl3",
+ "serde_json",
+ "smallvec",
+ "socket2",
+ "symphonia",
+ "unicode-general-category",
+ "unicode-normalization",
+ "vkrust",
+ "webp",
+]
+
+[[package]]
+name = "oarust"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5727b51efb9537f096a06efbac5e7005b59a24de16775e214c4bd1e8ded3358"
 dependencies = [
  "bitflags",
  "chrono",
@@ -1007,12 +1035,12 @@ dependencies = [
 
 [[package]]
 name = "oasdk"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "libc",
  "oadsrust",
- "oarust",
+ "oarust 0.20.0",
  "serde_json",
  "unicode-general-category",
  "unicode-normalization",
@@ -1363,15 +1391,15 @@ dependencies = [
 
 [[package]]
 name = "sdl3-mixer-src"
-version = "3.2.4"
+version = "3.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9cd815ae87084588c7dbd027c1667b0a5e21a6b5ae7b22ecb230bc21c7063eca"
+checksum = "3879e5ff30c2328cbfee1d21fbfdc614d08a20041f492094ca4616febdf63a9d"
 
 [[package]]
 name = "sdl3-mixer-sys"
-version = "0.7.0+SDL-mixer-3.2.4"
+version = "0.7.1+SDL-mixer-3.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6150136321198ec95cccfb6168d838f114273a7615d21b513e5277c86f7d3aa1"
+checksum = "a08b399e5473cd8fbcbe72892f945f3d10ecfd0587638c0b447aed0366662f50"
 dependencies = [
  "cmake",
  "pkg-config",
@@ -1383,15 +1411,15 @@ dependencies = [
 
 [[package]]
 name = "sdl3-src"
-version = "3.4.20"
+version = "3.4.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc5181b85760f18170dbc15b27b00d5aaaa003058bb14333ec7dd280665ef3a4"
+checksum = "2cbd7913d7516da9b6b06701ef3b0b6f0aaba998d3ab8845c87cddd649ba30bd"
 
 [[package]]
 name = "sdl3-sys"
-version = "0.7.3+SDL-3.4.20"
+version = "0.7.4+SDL-3.4.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e68da4d2bcf29a81a1ea71ec27b93bb27151d649c2b186eb5988ad4dcb17d11"
+checksum = "bc59faf6b7d40cad5afe0c52d75a5d0b32dd147fa1dede33dc938fa34c892aec"
 dependencies = [
  "cc",
  "cmake",
@@ -1409,9 +1437,9 @@ checksum = "f28923d2ce72ff317d8eb7cec97ddfb8f351c330d7bcbf8c76e91332122c93b3"
 
 [[package]]
 name = "sdl3-ttf-sys"
-version = "0.7.1+SDL-ttf-3.2.2"
+version = "0.7.2+SDL-ttf-3.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d254e537d2d96b3e2d6e8a3dd4850a1361b8689c3d95c6c1dfdc02b091307eef"
+checksum = "1af01a48820050da8beb1c38aa8b7f1dd4cd967d449a5d7a79a2b08a7392c312"
 dependencies = [
  "cmake",
  "pkg-config",
@@ -1956,9 +1984,9 @@ checksum = "03c2856837ef78f57382f06b2b8563a2f512f7185d732608fd9176cb3b8edf0e"
 
 [[package]]
 name = "vkrust"
-version = "0.13.5+1.4.365"
+version = "0.13.6+1.4.365"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d70d196949e979e9bc8c6ce9e4f4448bf8146e75359218da5acde60cbe97d4ac"
+checksum = "1270b7f1c067e10c47718ec5d092b5331a4a8921dbc4d79d77b573e9692d1cde"
 dependencies = [
  "libloading",
 ]
