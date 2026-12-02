@@ -13,7 +13,7 @@ Mesa 26.3.1.
 From the OASDK root, install OA and OADS into an activated virtual environment.
 
 ```sh
-python -m pip install oapython==0.20.0 oadspython==0.6.0
+python -m pip install oapython==0.20.1 oadspython==0.6.0
 
 python src/py/tutorials/ml/tu_ml_fashion_mnist/tu_ml_fashion_mnist.py
 ```
