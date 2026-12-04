@@ -1,0 +1,4 @@
+[src/py/tutorials/{vision/tu_object_detection,vision/tu_image_augmentation,audio/tu_audio_augmentation}/*.py]
+indent_style = tab
+indent_size = 2
+tab_width = 2

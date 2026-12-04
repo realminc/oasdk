@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent
 PYTHON_ROUTES: dict[tuple[str, ...], str] = {
 	("build",): "build/workflow.py",
 	("stage",): "build/stage.py",
+	("fetch", "object-detection"): "tutorial/fetch_object_detection.py",
 }
 
 USAGE = """usage: oasdk <command> [args]
@@ -24,6 +25,7 @@ USAGE = """usage: oasdk <command> [args]
 build
   build [--profile debug|release] [args]     build workflow
   stage [args]                               staging
+  fetch object-detection [--output DIR]      download and verify tutorial fixtures
 """
 
 

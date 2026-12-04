@@ -1,4 +1,4 @@
 oasdk sanitized public source snapshot
-source_commit=b1ae47b0e5de32ef2a3da472f2d6dfe6177a8589
-private_version=0.21.1
-public_version=0.21.1
+source_commit=3bf2b170354aa8603865ff00d34fcc5318627e79
+private_version=0.22.0
+public_version=0.22.0

@@ -33,3 +33,6 @@ mod alm;
 
 #[path = "sdk/runtime/test_execution_plan.rs"]
 mod execution_plan;
+
+#[path = "sdk/ml/nn/test_yolo.rs"]
+mod yolo;

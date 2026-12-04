@@ -1,6 +1,6 @@
 [package]
 name = "oasdk"
-version = "0.21.1"
+version = "0.22.0"
 edition = "2024"
 rust-version = "1.98"
 publish = false
@@ -12,7 +12,7 @@ path = "src/rs/lib/lib.rs"
 
 [dependencies]
 oads = { package = "oadsrust", version = "0.6.0" }
-oa = { package = "oarust", version = "0.20.1" }
+oa = { package = "oarust", version = "0.21.0" }
 serde_json = "1"
 unicode-normalization = "0.1"
 unicode-general-category = "1"
@@ -28,6 +28,10 @@ unsafe_op_in_unsafe_fn = "deny"
 [[test]]
 name = "oasdk"
 path = "test/rs/test_sdk.rs"
+
+[[example]]
+name = "tu_audio_augmentation"
+path = "src/rs/tutorials/audio/tu_audio_augmentation/tu_audio_augmentation.rs"
 
 [[example]]
 name = "tu_audio_basics"
@@ -252,6 +256,14 @@ path = "src/rs/tutorials/plot/tu_plot_gallery/tu_plot_gallery.rs"
 [[example]]
 name = "tu_image_grid_classify"
 path = "src/rs/tutorials/plot/tu_image_grid_classify/tu_image_grid_classify.rs"
+
+[[example]]
+name = "tu_image_augmentation"
+path = "src/rs/tutorials/vision/tu_image_augmentation/tu_image_augmentation.rs"
+
+[[example]]
+name = "tu_object_detection"
+path = "src/rs/tutorials/vision/tu_object_detection/tu_object_detection.rs"
 
 [[example]]
 name = "tu_viewer_image"
